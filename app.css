@@ -513,6 +513,8 @@ dialog::backdrop { background: var(--overlay); backdrop-filter: blur(3px); }
   border: 1px solid var(--card-border); border-radius: var(--radius); background: #fff;
 }
 .cal-hint { margin-top: .75rem; }
+.form-row { display: grid; grid-template-columns: 1fr 1fr; gap: .75rem; align-items: end; }
+.modal-body label.form-check { padding-bottom: .6rem; }
 button.in-cal { color: var(--ok); border-color: rgba(74, 222, 128, .35); }
 @media (max-width: 760px) { .todo-item { grid-template-columns: auto 1fr; } .todo-item .actions { grid-column: 2; flex-wrap: wrap; } }
 

@@ -1156,27 +1156,110 @@ function renderPlanning() {
 }
 
 // Opens Google Calendar with the event already filled in; the user only has to click Save.
+// The embedded calendar can't create events itself (Google only allows viewing there).
 const ymd = (d) => `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`;
-function calendarUrl(i) {
-  const p = new URLSearchParams({ action: 'TEMPLATE', text: i.title, ctz: CAL_TZ });
-  if (i.deadline) {   // all-day event on the deadline (end date is exclusive)
-    const day = new Date(i.deadline + 'T12:00'), next = new Date(day);
-    next.setDate(next.getDate() + 1);
-    p.set('dates', `${ymd(day)}/${ymd(next)}`);
-  }
-  p.set('details', [
-    'To-do uit TweedeDijk',
-    i.person && `Persoon: ${i.person}`,
-    `Belangrijkheid: ${IMP[i.importance] || 'Normaal'}`,
-  ].filter(Boolean).join('\n'));
+const dayAfter = (iso) => { const d = new Date(iso + 'T12:00'); d.setDate(d.getDate() + 1); return d; };
+// All-day: dates from `start` through `end` inclusive (Google's end date is exclusive).
+const allDayDates = (start, end = start) => `${ymd(new Date(start + 'T12:00'))}/${ymd(dayAfter(end))}`;
+// Timed: local times in CAL_TZ, e.g. 20270112T090000.
+const timedDates = (date, from, to) => {
+  const t = (hm) => date.replace(/-/g, '') + 'T' + hm.replace(':', '') + '00';
+  return `${t(from)}/${t(to)}`;
+};
+function templateUrl({ title, dates, details, location }) {
+  const p = new URLSearchParams({ action: 'TEMPLATE', text: title, ctz: CAL_TZ });
+  if (dates) p.set('dates', dates);
+  if (details) p.set('details', details);
+  if (location) p.set('location', location);
   if (secrets.calendarId) p.set('src', secrets.calendarId);   // preselects the shared calendar where Google supports it
   return 'https://calendar.google.com/calendar/render?' + p;
 }
+function calendarUrl(i) {
+  return templateUrl({
+    title: i.title,
+    dates: i.deadline ? allDayDates(i.deadline) : '',   // all-day event on the deadline
+    details: ['To-do uit TweedeDijk', i.person && `Persoon: ${i.person}`, `Belangrijkheid: ${IMP[i.importance] || 'Normaal'}`]
+      .filter(Boolean).join('\n'),
+  });
+}
+// After an event was opened in Google, reload the embedded calendar when the user comes back.
+let calRefreshPending = false;
+function openInGoogle(url) {
+  window.open(url, '_blank', 'noopener');
+  calRefreshPending = true;
+}
+window.addEventListener('focus', () => {
+  if (!calRefreshPending) return;
+  calRefreshPending = false;
+  calSrc = '';   // forces a fresh iframe
+  if (!$('#view-planning').hidden) renderPlanning();
+});
 function addToCalendar(i) {
-  window.open(calendarUrl(i), '_blank', 'noopener');
+  openInGoogle(calendarUrl(i));
   toast(`Google Agenda is geopend. Kies agenda “klussen Steef Michiel”${i.deadline ? '' : ' en een datum'} en klik op Opslaan.`);
   if (canWrite()) saveTodo((t) => { const x = t.items.find((y) => y.id === i.id); if (x) x.agenda = Date.now(); });
 }
+
+// ----- "+ Inplannen": a small form that hands the event to Google Calendar -----
+const isoDay = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+$('#cal-new').addEventListener('click', () => {
+  const title = el('input', { placeholder: 'Bijv. Dakgoot repareren', maxlength: '200' });
+  const date = el('input', { type: 'date', value: isoDay(new Date()) });
+  const allDay = el('input', { type: 'checkbox' });
+  const endDate = el('input', { type: 'date' });
+  const from = el('input', { type: 'time', value: '09:00', step: '900' });
+  const to = el('input', { type: 'time', value: '10:00', step: '900' });
+  const location = el('input', { placeholder: 'Optioneel' });
+  const details = el('textarea', { rows: '3', placeholder: 'Optioneel: wat moet er gebeuren, wat meenemen…' });
+  const timeRow = el('div', { class: 'form-row' }, el('label', {}, 'Van', from), el('label', {}, 'Tot', to));
+  const endRow = el('label', {}, 'Tot en met (optioneel, voor meerdere dagen)', endDate);
+  const sync = () => { timeRow.hidden = allDay.checked; endRow.hidden = !allDay.checked; };
+  allDay.addEventListener('change', sync); sync();
+  // Keep the duration when the start time moves.
+  let prevFrom = from.value;
+  from.addEventListener('change', () => {
+    const mins = (hm) => { const [h, m] = hm.split(':').map(Number); return h * 60 + m; };
+    if (from.value && prevFrom && to.value) {
+      const end = Math.min(23 * 60 + 45, mins(to.value) + mins(from.value) - mins(prevFrom));
+      to.value = `${String(Math.floor(end / 60)).padStart(2, '0')}:${String(end % 60).padStart(2, '0')}`;
+    }
+    prevFrom = from.value;
+  });
+  const go = el('button', {}, 'Openen in Google Agenda');
+  go.addEventListener('click', () => {
+    const t = title.value.trim();
+    if (!t) { title.focus(); return toast('Geef de afspraak een titel.', true); }
+    if (!date.value) { date.focus(); return toast('Kies een datum.', true); }
+    let dates;
+    if (allDay.checked) {
+      if (endDate.value && endDate.value < date.value) return toast('De einddatum ligt vóór de begindatum.', true);
+      dates = allDayDates(date.value, endDate.value || date.value);
+    } else {
+      if (!from.value || !to.value) return toast('Vul een begin- en eindtijd in.', true);
+      if (to.value <= from.value) return toast('De eindtijd moet na de begintijd liggen.', true);
+      dates = timedDates(date.value, from.value, to.value);
+    }
+    openInGoogle(templateUrl({ title: t, dates, details: details.value.trim(), location: location.value.trim() }));
+    closeModal();
+    toast('Google Agenda is geopend. Controleer dat “klussen Steef Michiel” is gekozen en klik op Opslaan.');
+  });
+  title.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); go.click(); } });
+  openModal({
+    title: 'Afspraak inplannen',
+    body: [
+      el('label', {}, 'Wat', title),
+      el('div', { class: 'form-row' }, el('label', {}, 'Datum', date),
+        el('label', { class: 'check form-check' }, allDay, 'Hele dag')),
+      timeRow, endRow,
+      el('label', {}, 'Locatie', location),
+      el('label', {}, 'Omschrijving', details),
+      el('p', { class: 'hint' }, 'Google Agenda opent met alles ingevuld; jij klikt daar op Opslaan. ' +
+        'Kom je daarna terug naar dit tabblad, dan wordt de agenda hier ververst.'),
+    ],
+    actions: [el('button', { class: 'ghost', onclick: closeModal }, 'Annuleren'), go],
+  });
+  title.focus();
+});
 
 // ---------- to-do ----------
 const DAY = 86400000;
