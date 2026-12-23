@@ -263,7 +263,10 @@ $('#login-form').addEventListener('submit', async (e) => {
   } catch (ex) {
     console.warn(ex);
     key = rawKey = null;
-    err.textContent = 'Onjuiste gebruikersnaam of wachtwoord.';
+    // Decrypting with the wrong key fails with an OperationError; anything else is a loading problem.
+    err.textContent = ex?.name === 'OperationError' || ex?.message === 'no manifest'
+      ? 'Onjuiste gebruikersnaam of wachtwoord. (Vult je browser het wachtwoord automatisch in? Typ het dan eens zelf.)'
+      : `De kluis kon niet geladen worden (${ex?.message || ex}). Controleer je internetverbinding en probeer het opnieuw.`;
     err.hidden = false;
     const card = $('#login-form');
     card.classList.remove('shake'); void card.offsetWidth; card.classList.add('shake');
@@ -1056,8 +1059,12 @@ function themePicker() {
 // ---------- settings ----------
 for (const b of [$('#settings-btn'), ...$$('[data-open-settings]')]) b.addEventListener('click', openSettings);
 function openSettings() {
-  const ak = el('input', { type: 'password', autocomplete: 'off', placeholder: secrets.anthropicKey ? 'Ingesteld ✓ (laat leeg om te behouden)' : 'sk-ant-…' });
-  const gt = el('input', { type: 'password', autocomplete: 'off', placeholder: secrets.githubToken ? 'Ingesteld ✓ (laat leeg om te behouden)' : 'github_pat_…' });
+  // Not type=password: browsers would then offer to save the key as the site's login password,
+  // and fill it in on the login screen afterwards. The text is masked with CSS instead.
+  const secretAttrs = { type: 'text', class: 'secret-input', autocomplete: 'off', spellcheck: 'false', autocapitalize: 'off',
+                        'data-1p-ignore': true, 'data-lpignore': 'true', 'data-bwignore': true, 'data-form-type': 'other' };
+  const ak = el('input', { ...secretAttrs, placeholder: secrets.anthropicKey ? 'Ingesteld ✓ (laat leeg om te behouden)' : 'sk-ant-…' });
+  const gt = el('input', { ...secretAttrs, placeholder: secrets.githubToken ? 'Ingesteld ✓ (laat leeg om te behouden)' : 'github_pat_…' });
   const cal = el('input', { autocomplete: 'off', spellcheck: 'false', value: secrets.calendarId || '', placeholder: '…@group.calendar.google.com' });
   const save = el('button', {}, 'Opslaan');
   save.addEventListener('click', async () => {

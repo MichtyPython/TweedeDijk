@@ -190,6 +190,8 @@ input:focus, textarea:focus, select:focus { outline: none; border-color: rgba(va
 select option { background: var(--panel-raised); color: var(--text); }
 input[type=checkbox] { accent-color: var(--accent); }
 textarea { width: 100%; resize: vertical; }
+.secret-input { -webkit-text-security: disc; text-security: disc; }
+.secret-input::placeholder { -webkit-text-security: none; }
 
 button, .button {
   display: inline-flex; align-items: center; justify-content: center; gap: .4rem;
