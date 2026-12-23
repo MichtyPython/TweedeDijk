@@ -273,6 +273,30 @@ label.check { color: var(--text); }
   border: 1px solid var(--card-border); border-radius: var(--radius); padding: 1rem;
 }
 
+/* Folders: breadcrumbs + folder cards above the documents */
+.crumbs { display: flex; align-items: center; gap: .25rem; flex-wrap: wrap; margin: -.4rem 0 1rem; font-size: .92rem; min-height: 2rem; }
+.crumbs .crumb { background: none; color: var(--muted); padding: .25rem .55rem; box-shadow: none; border-radius: 6px; font-weight: 500; }
+.crumbs .crumb:hover:not(:disabled) { color: var(--text); background: var(--hover); filter: none; box-shadow: none; }
+.crumbs .crumb.current { color: var(--text); font-weight: 600; }
+.crumbs .sep { color: var(--faint); }
+.crumb-actions { display: inline-flex; gap: .35rem; flex-wrap: wrap; margin-left: auto; }
+.folder-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: .75rem; margin-bottom: 1.25rem; }
+.folder-card {
+  justify-content: flex-start; gap: .8rem; text-align: left; white-space: normal;
+  padding: .85rem 1rem; border-radius: var(--radius-sm); font-weight: 400;
+  background: var(--panel); color: var(--text); border: 1px solid var(--card-border); box-shadow: none;
+  backdrop-filter: var(--blur); -webkit-backdrop-filter: var(--blur);
+}
+.folder-card:hover:not(:disabled) { border-color: rgba(var(--accent-rgb), .5); background: rgba(var(--accent-rgb), .06); filter: none; box-shadow: none; }
+.folder-icon { flex: none; position: relative; width: 32px; height: 24px; margin-top: 5px; border-radius: 3px 5px 5px 5px; background: rgba(var(--accent-rgb), .45); }
+.folder-icon::before { content: ""; position: absolute; left: 0; top: -5px; width: 13px; height: 6px; border-radius: 3px 3px 0 0; background: inherit; }
+.folder-text { display: grid; min-width: 0; line-height: 1.35; }
+.folder-text b { font-weight: 600; overflow-wrap: anywhere; }
+.folder-text small { color: var(--muted); font-size: .78rem; }
+.drop { outline: 2px dashed var(--accent) !important; outline-offset: 2px; background: rgba(var(--accent-rgb), .12) !important; }
+.doc-path { font-size: .78rem; font-weight: 400; color: var(--muted); margin-top: .15rem; }
+[draggable="true"] { -webkit-user-drag: element; }
+
 /* Document tiles: A4 preview on the left at full tile height */
 .tiles-wide { display: grid; gap: 1rem; }
 .doc-tile {

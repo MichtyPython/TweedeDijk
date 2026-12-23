@@ -100,6 +100,20 @@ if (await exists(MANIFEST)) {
 const rawKey = Buffer.from(await crypto.subtle.exportKey('raw', key));
 let added = 0;
 
+// Subfolders of private/ become folders on the site (same structure as the website uses:
+// manifest.folders = [{ id, name, parent }], doc.folder = folder id). Existing folders with the
+// same name in the same place are reused.
+manifest.folders ||= [];
+function folderFor(relDir) {
+  let parent = null;
+  for (const name of relDir.split('/').filter(Boolean)) {
+    let f = manifest.folders.find((x) => (x.parent || null) === parent && x.name.toLowerCase() === name.toLowerCase());
+    if (!f) { f = { id: crypto.randomUUID(), name, parent, created: Date.now() }; manifest.folders.push(f); }
+    parent = f.id;
+  }
+  return parent;
+}
+
 for (const f of (await walk(SRC)).sort((a, b) => a.rel.localeCompare(b.rel))) {
   const data = await fs.readFile(f.full);
   const stat = await fs.stat(f.full);
@@ -108,6 +122,7 @@ for (const f of (await walk(SRC)).sort((a, b) => a.rel.localeCompare(b.rel))) {
   if (manifest.docs.some((d) => d.id === id)) continue;
   await fs.writeFile(path.join(FILES, `${id}.bin`), await encrypt(key, data));
   const name = path.basename(f.rel), ext = path.extname(name).slice(1).toLowerCase();
+  const folder = folderFor(path.posix.dirname(f.rel).replace(/^\.$/, ''));
   manifest.docs.push({
     id, name, ext,
     title: name.replace(/\.[^.]+$/, ''),
@@ -115,6 +130,7 @@ for (const f of (await walk(SRC)).sort((a, b) => a.rel.localeCompare(b.rel))) {
     size: stat.size,
     added: Date.now(),
     notes: [],
+    ...(folder ? { folder } : {}),
   });
   added++;
 }

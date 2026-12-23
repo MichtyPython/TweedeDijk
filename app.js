@@ -348,19 +348,229 @@ for (const b of $$('[data-layout]')) {
 }
 $('#doc-filter').addEventListener('input', () => renderDocs());
 
+// ----- folders -----
+// Stored in the manifest: manifest.folders = [{ id, name, parent }] and doc.folder = folder id.
+// Both fields are optional. A document or folder whose folder no longer exists (or that ended up
+// in a loop through simultaneous moves) shows up at the top level, so nothing is ever hidden.
+let currentFolder = pref.get('folder', '') || null;
+let searching = false;
+const allFolders = () => manifest.folders || [];
+const folderById = (id) => (id ? allFolders().find((f) => f.id === id) || null : null);
+function parentOf(f) {
+  const seen = new Set([f.id]);
+  for (let p = folderById(f.parent); p; p = folderById(p.parent)) {
+    if (seen.has(p.id)) return null;
+    seen.add(p.id);
+  }
+  return folderById(f.parent) ? f.parent : null;
+}
+const docFolder = (d) => (folderById(d.folder) ? d.folder : null);
+function folderPath(id) {
+  const path = [], seen = new Set();
+  for (let f = folderById(id); f && !seen.has(f.id); f = folderById(parentOf(f))) { seen.add(f.id); path.unshift(f); }
+  return path;
+}
+const pathLabel = (id) => folderPath(id).map((f) => f.name).join(' / ');
+const folderLabel = (id) => (id ? `“${folderById(id)?.name || '?'}”` : 'Alle documenten');
+const byName = (a, b) => a.name.localeCompare(b.name, 'nl', { numeric: true });
+const subfolders = (id) => allFolders().filter((f) => parentOf(f) === id).sort(byName);
+const isInside = (id, ancestorId) => folderPath(id).some((f) => f.id === ancestorId);
+const countDocsIn = (id) => manifest.docs.filter((d) => { const f = docFolder(d); return f && isInside(f, id); }).length;
+
+function openFolder(id) {
+  currentFolder = folderById(id) ? id : null;
+  pref.set('folder', currentFolder || '');
+  $('#doc-filter').value = '';
+  renderDocs();
+  window.scrollTo(0, 0);
+}
+
+// Drag a document onto a folder or a breadcrumb to move it.
+const DRAG_TYPE = 'application/x-td-doc';
+function makeDraggable(node, d) {
+  if (!canWrite()) return node;
+  node.draggable = true;
+  node.addEventListener('dragstart', (e) => { e.dataTransfer.setData(DRAG_TYPE, d.id); e.dataTransfer.effectAllowed = 'move'; });
+  return node;
+}
+function dropTarget(node, folderId) {
+  node.addEventListener('dragover', (e) => {
+    if (!canWrite() || !e.dataTransfer.types.includes(DRAG_TYPE)) return;
+    e.preventDefault(); node.classList.add('drop');
+  });
+  node.addEventListener('dragleave', () => node.classList.remove('drop'));
+  node.addEventListener('drop', (e) => {
+    node.classList.remove('drop');
+    const d = manifest.docs.find((x) => x.id === e.dataTransfer.getData(DRAG_TYPE));
+    if (!d) return;
+    e.preventDefault();
+    moveDoc(d, folderId).catch((err) => toast('Verplaatsen mislukt: ' + err.message, true));
+  });
+  return node;
+}
+
+function renderCrumbs() {
+  const nav = $('#doc-crumbs');
+  if (searching) { nav.replaceChildren(el('span', { class: 'muted' }, 'Zoekresultaten in alle mappen')); return; }
+  const path = folderPath(currentFolder);
+  const crumb = (id, label, isLast) => dropTarget(
+    el('button', { class: 'crumb' + (isLast ? ' current' : ''), onclick: () => openFolder(id) }, label), id);
+  const items = [crumb(null, 'Alle documenten', !path.length)];
+  path.forEach((f, i) => items.push(el('span', { class: 'sep', 'aria-hidden': 'true' }, '›'), crumb(f.id, f.name, i === path.length - 1)));
+  const f = folderById(currentFolder);
+  if (f) {
+    items.push(el('span', { class: 'crumb-actions' },
+      el('button', { class: 'ghost small', 'data-write': true, onclick: () => renameFolder(f) }, 'Hernoemen'),
+      el('button', { class: 'ghost small', 'data-write': true, onclick: () => moveFolderDialog(f) }, 'Verplaatsen'),
+      el('button', { class: 'danger small', 'data-write': true, onclick: () => deleteFolder(f) }, 'Map verwijderen')));
+  }
+  nav.replaceChildren(...items);
+}
+
+function folderCard(f) {
+  const n = countDocsIn(f.id), s = subfolders(f.id).length;
+  const info = [n && `${n} document${n === 1 ? '' : 'en'}`, s && `${s} map${s === 1 ? '' : 'pen'}`].filter(Boolean).join(' · ') || 'leeg';
+  return dropTarget(el('button', { class: 'folder-card', title: pathLabel(f.id), onclick: () => openFolder(f.id) },
+    el('span', { class: 'folder-icon', 'aria-hidden': 'true' }),
+    el('span', { class: 'folder-text' },
+      el('b', {}, f.name),
+      el('small', {}, searching && parentOf(f) ? `in ${pathLabel(parentOf(f))} · ${info}` : info))), f.id);
+}
+
 function renderDocs() {
   for (const b of $$('[data-layout]')) b.classList.toggle('active', b.dataset.layout === layout);
+  if (currentFolder && !folderById(currentFolder)) currentFolder = null;   // deleted (maybe by someone else)
   const q = $('#doc-filter').value.trim().toLowerCase();
+  searching = !!q;
   const docs = [...manifest.docs]
     .sort((a, b) => (b.added || b.modified || 0) - (a.added || a.modified || 0))
-    .filter((d) => !q || [d.title, d.name, d.ai?.uitleg, ...(d.ai?.inhoud || [])].join(' ').toLowerCase().includes(q));
-  $('#doc-empty').hidden = manifest.docs.length > 0;
+    .filter((d) => q
+      ? [d.title, d.name, d.ai?.uitleg, ...(d.ai?.inhoud || []), pathLabel(docFolder(d))].join(' ').toLowerCase().includes(q)
+      : docFolder(d) === currentFolder);
+  const subs = q ? allFolders().filter((f) => f.name.toLowerCase().includes(q)).sort(byName) : subfolders(currentFolder);
+
+  renderCrumbs();
+  const grid = $('#doc-folders');
+  grid.replaceChildren(...subs.map(folderCard));
+  grid.hidden = !subs.length;
+
+  const empty = $('#doc-empty');
+  empty.hidden = docs.length > 0 || subs.length > 0;
+  if (!manifest.docs.length && !allFolders().length) empty.replaceChildren('Nog geen documenten. Klik op ', el('b', {}, '+ PDF toevoegen'), '.');
+  else if (q) empty.replaceChildren('Niets gevonden.');
+  else empty.replaceChildren('Deze map is leeg. Voeg een PDF toe, of sleep een document naar deze map.');
 
   const tiles = $('#doc-tiles'), table = $('#doc-table');
-  tiles.hidden = layout !== 'tiles'; table.hidden = layout !== 'list' || !manifest.docs.length;
+  tiles.hidden = layout !== 'tiles' || !docs.length; table.hidden = layout !== 'list' || !docs.length;
   if (layout === 'tiles') tiles.replaceChildren(...docs.map(docTile));
   else $('tbody', table).replaceChildren(...docs.map(docRow));
   updateWriteState($('#view-docs'));
+}
+
+// Choose a folder from a tree. `exclude` hides that folder and everything inside it.
+function folderSelect(selected, exclude) {
+  const sel = el('select', {}, el('option', { value: '' }, 'Alle documenten (bovenste niveau)'));
+  const walk = (parent, depth) => {
+    for (const f of subfolders(parent)) {
+      if (f.id === exclude) continue;
+      sel.append(el('option', { value: f.id }, '\u00a0\u00a0\u00a0'.repeat(depth) + '📁 ' + f.name));
+      walk(f.id, depth + 1);
+    }
+  };
+  walk(null, 1);
+  sel.value = selected || '';
+  return sel;
+}
+function moveDialog(title, current, exclude, onMove) {
+  const sel = folderSelect(current, exclude);
+  const go = el('button', { 'data-write': true }, 'Verplaatsen');
+  go.addEventListener('click', async () => {
+    go.disabled = true; go.textContent = 'Bezig…';
+    try { await onMove(sel.value || null); closeModal(); }
+    catch (e) { toast('Verplaatsen mislukt: ' + e.message, true); go.disabled = false; go.textContent = 'Verplaatsen'; }
+  });
+  openModal({
+    title,
+    body: [el('label', {}, 'Naar map', sel),
+           !allFolders().length && el('p', { class: 'hint' }, 'Er zijn nog geen mappen. Maak er eerst een met + Map.')],
+    actions: [el('button', { class: 'ghost', onclick: closeModal }, 'Annuleren'), go],
+  });
+}
+async function moveDoc(d, folderId) {
+  if (docFolder(d) === folderId) return;
+  await saveManifest((m) => {
+    const x = m.docs.find((y) => y.id === d.id);
+    if (!x) return;
+    if (folderId) x.folder = folderId; else delete x.folder;
+  });
+  toast(`“${d.title}” verplaatst naar ${folderLabel(folderId)}.`);
+}
+const moveDocDialog = (d) => moveDialog(`“${d.title}” verplaatsen`, docFolder(d), null, (to) => moveDoc(d, to));
+
+function folderNameDialog(title, initial, onSave) {
+  const input = el('input', { value: initial, placeholder: 'Naam van de map', maxlength: '120' });
+  const go = el('button', { 'data-write': true }, 'Opslaan');
+  const submit = async () => {
+    const name = input.value.trim();
+    if (!name) return input.focus();
+    go.disabled = true;
+    try { await onSave(name); closeModal(); }
+    catch (e) { toast('Opslaan mislukt: ' + e.message, true); go.disabled = false; }
+  };
+  go.addEventListener('click', submit);
+  input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); submit(); } });
+  openModal({ title, body: [el('label', {}, 'Naam', input)], actions: [el('button', { class: 'ghost', onclick: closeModal }, 'Annuleren'), go] });
+  input.focus(); input.select();
+}
+const nameTaken = (name, parent, exceptId) =>
+  subfolders(parent).some((f) => f.id !== exceptId && f.name.toLocaleLowerCase('nl') === name.toLocaleLowerCase('nl'));
+
+$('#add-folder').addEventListener('click', () => {
+  const parent = currentFolder;
+  folderNameDialog(parent ? `Nieuwe map in ${folderLabel(parent)}` : 'Nieuwe map', '', async (name) => {
+    if (nameTaken(name, parent)) throw new Error('hier bestaat al een map met die naam.');
+    const f = { id: uid(), name, parent, created: Date.now() };
+    await saveManifest((m) => { m.folders ||= []; if (!m.folders.some((x) => x.id === f.id)) m.folders.push(f); });
+    toast(`Map “${name}” gemaakt.`);
+  });
+});
+function renameFolder(f) {
+  folderNameDialog('Map hernoemen', f.name, async (name) => {
+    if (name === f.name) return;
+    if (nameTaken(name, parentOf(f), f.id)) throw new Error('hier bestaat al een map met die naam.');
+    await saveManifest((m) => { const x = (m.folders || []).find((y) => y.id === f.id); if (x) x.name = name; });
+    toast('Map hernoemd.');
+  });
+}
+function moveFolderDialog(f) {
+  moveDialog(`Map “${f.name}” verplaatsen`, parentOf(f), f.id, async (to) => {
+    if (to === parentOf(f)) return;
+    if (to && (to === f.id || isInside(to, f.id))) throw new Error('een map kan niet in zichzelf.');
+    if (nameTaken(f.name, to, f.id)) throw new Error('daar bestaat al een map met die naam.');
+    await saveManifest((m) => { const x = (m.folders || []).find((y) => y.id === f.id); if (x) x.parent = to; });
+    toast(`Map verplaatst naar ${folderLabel(to)}.`);
+  });
+}
+// Deleting a folder never deletes documents: its contents move up one level.
+async function deleteFolder(f) {
+  const n = countDocsIn(f.id), s = subfolders(f.id).length, up = parentOf(f);
+  const msg = n || s
+    ? `Map “${f.name}” verwijderen?\n\nEr wordt niets verwijderd: de inhoud (${n} document${n === 1 ? '' : 'en'}${s ? `, ${s} map${s === 1 ? '' : 'pen'}` : ''}) komt in ${folderLabel(up)} te staan.`
+    : `Lege map “${f.name}” verwijderen?`;
+  if (!confirm(msg)) return;
+  try {
+    await saveManifest((m) => {
+      const folders = m.folders || [];
+      const x = folders.find((y) => y.id === f.id);
+      if (!x) return;
+      const parent = folders.some((p) => p.id === x.parent && p.id !== x.id) ? x.parent : null;
+      for (const d of m.docs) if (d.folder === x.id) { if (parent) d.folder = parent; else delete d.folder; }
+      for (const c of folders) if (c.parent === x.id) c.parent = parent;
+      m.folders = folders.filter((y) => y.id !== x.id);
+    });
+    if (currentFolder === f.id) openFolder(up);
+    toast('Map verwijderd.');
+  } catch (e) { toast('Verwijderen mislukt: ' + e.message, true); }
 }
 
 // Editable title. Only doc.title changes; doc.name (the original file name) stays as it is.
@@ -372,7 +582,10 @@ function titleEditor(d, tag) {
     el('button', { class: 'icon-btn', 'data-write': true, disabled: !canWrite(), title: 'Titel wijzigen',
                    'aria-label': 'Titel wijzigen', onclick: (e) => { stop(e); edit(); } }, '✎'));
   const edit = () => {
+    // A draggable parent would swallow text selection inside the input.
     const input = el('input', { class: 'title-input', value: d.title, 'aria-label': 'Titel', onclick: stop });
+    const dragParent = wrap.closest('[draggable="true"]');
+    if (dragParent) { dragParent.draggable = false; input.addEventListener('blur', () => setTimeout(() => { dragParent.draggable = true; }, 0)); }
     const save = async () => {
       const t = input.value.trim();
       if (!t || t === d.title) return view();
@@ -461,13 +674,15 @@ async function renderThumb(d) {
 }
 
 function docRow(d) {
-  const n = d.notes?.length || 0;
-  return el('tr', { onclick: () => openDoc(d) },
-    el('td', { class: 'name' }, titleEditor(d, 'span')),
+  const n = d.notes?.length || 0, where = searching && docFolder(d) ? pathLabel(docFolder(d)) : '';
+  return makeDraggable(el('tr', { onclick: () => openDoc(d) },
+    el('td', { class: 'name' }, titleEditor(d, 'span'), where && el('div', { class: 'doc-path' }, '📁 ' + where)),
     el('td', {}, busy.has(d.id) ? 'Claude is bezig…' : (d.ai?.inhoud || []).join(', ') || '—'),
     el('td', {}, fmtDate(d.added || d.modified)),
     el('td', {}, fmtSize(d.size)),
-    el('td', {}, n ? String(n) : ''));
+    el('td', {}, n ? String(n) : ''),
+    el('td', {}, el('button', { class: 'ghost small', 'data-write': true, title: 'Naar een andere map verplaatsen',
+                                onclick: (e) => { e.stopPropagation(); moveDocDialog(d); } }, 'Verplaatsen'))), d);
 }
 
 function docTile(d) {
@@ -477,11 +692,14 @@ function docTile(d) {
     el('header', {},
       el('div', { style: 'flex:1;min-width:200px' },
         titleEditor(d, 'h3'),
-        el('div', { class: 'meta' }, `${d.ext.toUpperCase()} · ${fmtSize(d.size)} · toegevoegd ${fmtDate(d.added || d.modified)}`,
+        el('div', { class: 'meta' },
+          searching && docFolder(d) ? `📁 ${pathLabel(docFolder(d))} · ` : '',
+          `${d.ext.toUpperCase()} · ${fmtSize(d.size)} · toegevoegd ${fmtDate(d.added || d.modified)}`,
           d.title !== fileTitle ? ` · bestand: ${d.name}` : '')),
       el('div', { class: 'actions' },
         el('button', { class: 'ghost small', onclick: () => openDoc(d) }, 'Openen'),
         el('button', { class: 'ghost small', 'data-write': true, onclick: () => noteDialog(d) }, '+ Notitie'),
+        el('button', { class: 'ghost small', 'data-write': true, onclick: () => moveDocDialog(d) }, 'Verplaatsen'),
         isPdf && el('button', { class: 'ghost small', 'data-write': true, disabled: busy.has(d.id), onclick: () => refreshDialog(d) }, '↻ Vernieuwen'),
         el('button', { class: 'danger small', 'data-write': true, onclick: () => deleteDoc(d) }, 'Verwijderen'))));
 
@@ -503,7 +721,7 @@ function docTile(d) {
     tile.append(el('div', { class: 'tile-foot' },
       el('button', { class: 'linkish', onclick: () => openSummary(d) }, `📝 ${notes.length} ${notes.length === 1 ? 'notitie' : 'notities'}`)));
   }
-  return el('article', { class: 'doc-tile' + (isPdf ? ' has-thumb' : '') }, isPdf && thumbEl(d), tile);
+  return makeDraggable(el('article', { class: 'doc-tile' + (isPdf ? ' has-thumb' : '') }, isPdf && thumbEl(d), tile), d);
 }
 
 let viewerToken = 0;
@@ -627,6 +845,7 @@ async function deleteDoc(d) {
 
 // ----- add PDF -----
 $('#add-pdf').addEventListener('click', () => {
+  const target = folderById(currentFolder) ? currentFolder : null;   // new documents go into the open folder
   const input = el('input', { type: 'file', accept: 'application/pdf,.pdf', multiple: true });
   const hasKey = !!secrets.anthropicKey;
   const doSum = el('input', { type: 'checkbox', checked: hasKey, disabled: !hasKey });
@@ -649,7 +868,8 @@ $('#add-pdf').addEventListener('click', () => {
         const bytes = new Uint8Array(await f.arrayBuffer());
         if (bytes.length > 90e6) throw new Error('te groot (max 90 MB)');
         const id = await docId(bytes);
-        if (manifest.docs.some((x) => x.id === id)) { li.textContent = `${f.name}: staat er al`; continue; }
+        const existing = manifest.docs.find((x) => x.id === id);
+        if (existing) { li.textContent = `${f.name}: staat er al (in ${folderLabel(docFolder(existing))})`; continue; }
         if (await getSha(P.file(id))) {
           li.textContent = `${f.name}: stond al in de kluis, wordt weer aan de lijst toegevoegd…`;
         } else {
@@ -659,6 +879,7 @@ $('#add-pdf').addEventListener('click', () => {
         }
         const doc = { id, name: f.name, title: f.name.replace(/\.[^.]+$/, ''), ext: 'pdf', mime: 'application/pdf',
                       size: f.size, added: Date.now(), notes: [] };
+        if (target) doc.folder = target;
         await saveManifest((m) => { if (!m.docs.some((x) => x.id === id)) m.docs.push(doc); });
         fileCache.set(id, bytes.buffer);
         added.push(doc);
@@ -680,7 +901,8 @@ $('#add-pdf').addEventListener('click', () => {
       el('label', { class: 'check' }, doSum, 'Laat Claude een samenvatting maken'),
       !hasKey && el('p', { class: 'hint' }, 'Samenvatten kan pas als er een Claude API-sleutel is ingesteld (Instellingen).'),
       instrWrap, list,
-      el('p', { class: 'hint' }, 'Bestanden worden in je browser versleuteld voordat ze naar GitHub gaan.'),
+      el('p', { class: 'hint' }, `Komt in: ${target ? pathLabel(target) : 'Alle documenten (bovenste niveau)'}. ` +
+        'Bestanden worden in je browser versleuteld voordat ze naar GitHub gaan.'),
     ],
     actions: [cancel, go],
   });

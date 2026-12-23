@@ -67,12 +67,15 @@
             <button data-layout="tiles">Tegels</button>
             <button data-layout="list">Lijst</button>
           </div>
+          <button id="add-folder" class="ghost" data-write>+ Map</button>
           <button id="add-pdf" data-write>+ PDF toevoegen</button>
         </div>
-        <p id="doc-empty" class="empty" hidden>Nog geen documenten. Klik op <b>+ PDF toevoegen</b>.</p>
+        <nav id="doc-crumbs" class="crumbs" aria-label="Map"></nav>
+        <div id="doc-folders" class="folder-grid" hidden></div>
+        <p id="doc-empty" class="empty" hidden></p>
         <div id="doc-tiles" class="tiles-wide"></div>
         <table id="doc-table" class="table" hidden>
-          <thead><tr><th>Naam</th><th>Inhoud</th><th>Toegevoegd</th><th>Grootte</th><th>Notities</th></tr></thead>
+          <thead><tr><th>Naam</th><th>Inhoud</th><th>Toegevoegd</th><th>Grootte</th><th>Notities</th><th></th></tr></thead>
           <tbody></tbody>
         </table>
       </section>

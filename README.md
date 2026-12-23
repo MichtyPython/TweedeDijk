@@ -26,7 +26,8 @@ Commit messages are always just "Update vault", so they never reveal document na
 Use **+ PDF toevoegen** on the site. For bulk imports from this PC:
 
 1. `git pull` (the website commits too)
-2. Put files in `private\` (git-ignored, never uploaded unencrypted)
+2. Put files in `private\` (git-ignored, never uploaded unencrypted). Subfolders become
+   folders on the site.
 3. `node tools/encrypt.mjs` and enter the login
 4. `git add -A`, `git commit -m "Update vault"`, `git push`
 
