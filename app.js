@@ -81,6 +81,7 @@ async function deriveKey(user, pass, cfg) {
     base, { name: 'AES-GCM', length: 256 }, true, ['encrypt', 'decrypt']);
 }
 async function encrypt(u8) {
+  if (!key) throw new Error('Je bent niet meer ingelogd. Ververs de pagina (Ctrl+F5) en log opnieuw in.');
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, u8));
   const out = new Uint8Array(12 + ct.length); out.set(iv); out.set(ct, 12); return out;
@@ -126,8 +127,11 @@ async function ghError(r) {
   try { msg += ' ' + (await r.json()).message; } catch {}
   return Object.assign(new Error('GitHub: ' + msg), { status: r.status });
 }
+let tokenBroken = false;   // the stored GitHub token was rejected (expired or revoked)
 async function readBin(path) {
-  const r = canWrite() ? await gh(path, {}, 'application/vnd.github.raw+json') : await fetch(path, { cache: 'no-cache' });
+  let r = canWrite() && !tokenBroken ? await gh(path, {}, 'application/vnd.github.raw+json') : null;
+  if (r && (r.status === 401 || r.status === 403)) { tokenBroken = true; updateWriteState(); r = null; }
+  if (!r) r = await fetch(path, { cache: 'no-cache' });   // the published (encrypted) copy
   if (r.status === 404) return null;
   if (!r.ok) throw new Error(`Lezen mislukt (${r.status})`);
   return new Uint8Array(await r.arrayBuffer());
@@ -256,7 +260,6 @@ $('#login-form').addEventListener('submit', async (e) => {
     manifest = await loadEnc(P.manifest, null);   // fails if the password is wrong
     if (!manifest) throw new Error('no manifest');
     try { sessionStorage.setItem(SESSION_KEY, b64e(rawKey)); } catch {}
-    await afterUnlock();
   } catch (ex) {
     console.warn(ex);
     key = rawKey = null;
@@ -264,9 +267,11 @@ $('#login-form').addEventListener('submit', async (e) => {
     err.hidden = false;
     const card = $('#login-form');
     card.classList.remove('shake'); void card.offsetWidth; card.classList.add('shake');
+    return;
   } finally {
     btn.disabled = false; btn.textContent = 'Inloggen';
   }
+  await afterUnlock();
 });
 
 async function resumeSession() {
@@ -278,10 +283,12 @@ async function resumeSession() {
     key = await crypto.subtle.importKey('raw', rawKey, 'AES-GCM', true, ['encrypt', 'decrypt']);
     manifest = await loadEnc(P.manifest, null);
     if (!manifest) throw new Error('no manifest');
-    await afterUnlock();
-  } catch { try { sessionStorage.removeItem(SESSION_KEY); } catch {} key = rawKey = null; }
+  } catch { try { sessionStorage.removeItem(SESSION_KEY); } catch {} key = rawKey = null; return; }
+  await afterUnlock();
 }
 
+// Runs once the key is known to be right. A problem while loading or drawing is reported, but never
+// throws the key away: the app stays usable (and able to save) instead of half-logged-in.
 async function afterUnlock() {
   try { secrets = (await loadEnc(P.secrets, {})) || {}; } catch { secrets = {}; }
   if (canWrite()) {
@@ -290,9 +297,9 @@ async function afterUnlock() {
   try { todo = await loadEnc(P.todo, { persons: [], items: [] }); } catch { todo = { persons: [], items: [] }; }
   $('#login').hidden = true;
   $('#app').hidden = false;
-  updateWriteState();
-  renderDocs();
-  renderTodo();
+  for (const step of [updateWriteState, renderDocs, renderTodo]) {
+    try { step(); } catch (e) { console.error(e); toast('Er ging iets mis bij het laden: ' + e.message, true); }
+  }
 }
 
 $('#logout').addEventListener('click', () => {
@@ -301,7 +308,11 @@ $('#logout').addEventListener('click', () => {
 });
 
 function updateWriteState(root = document) {
-  $('#readonly-banner').hidden = canWrite();
+  const banner = $('#readonly-banner');
+  banner.hidden = canWrite() && !tokenBroken;
+  banner.firstChild.textContent = tokenBroken
+    ? 'De GitHub-token werkt niet meer (verlopen?). Je ziet de laatst gepubliceerde versie; opslaan lukt pas met een nieuwe token. '
+    : 'Alleen-lezen: er is nog geen GitHub-token ingesteld, dus uploaden en opslaan werkt nog niet. ';
   for (const b of $$('[data-write]', root)) {
     b.disabled = !canWrite();
     if (!canWrite()) b.title = 'Stel eerst een GitHub-token in (Instellingen)';
@@ -1067,6 +1078,7 @@ function openSettings() {
       if (!repo.permissions?.push) throw new Error('GitHub-token heeft geen schrijfrechten op de repo.');
       await putBin(P.secrets, await encJson(next), await getSha(P.secrets, next.githubToken), next.githubToken);
       secrets = next;
+      tokenBroken = false;
       updateWriteState(); renderDocs(); renderTodo();
       if (!$('#view-planning').hidden) renderPlanning();
       closeModal(); toast('Instellingen opgeslagen.');
