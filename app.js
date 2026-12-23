@@ -317,6 +317,7 @@ function show(view) {
 for (const b of $$('#tabs button')) {
   b.addEventListener('click', async () => {
     show(b.dataset.view);
+    if (b.dataset.view === 'planning') renderPlanning();   // the calendar only loads once the tab is opened
     if (!canWrite()) return;
     try {   // pick up changes made by others
       if (b.dataset.view === 'docs') { manifest = await loadEnc(P.manifest, manifest); renderDocs(); }
@@ -1046,13 +1047,17 @@ for (const b of [$('#settings-btn'), ...$$('[data-open-settings]')]) b.addEventL
 function openSettings() {
   const ak = el('input', { type: 'password', autocomplete: 'off', placeholder: secrets.anthropicKey ? 'Ingesteld ✓ (laat leeg om te behouden)' : 'sk-ant-…' });
   const gt = el('input', { type: 'password', autocomplete: 'off', placeholder: secrets.githubToken ? 'Ingesteld ✓ (laat leeg om te behouden)' : 'github_pat_…' });
+  const cal = el('input', { autocomplete: 'off', spellcheck: 'false', value: secrets.calendarId || '', placeholder: '…@group.calendar.google.com' });
   const save = el('button', {}, 'Opslaan');
   save.addEventListener('click', async () => {
-    // Nothing typed: only the look changed (already applied), so don't rewrite the stored keys.
-    if (!ak.value.trim() && !gt.value.trim()) { closeModal(); return; }
+    const calId = parseCalendarId(cal.value);
+    const calChanged = calId !== (secrets.calendarId || '');
+    // Nothing changed: only the look changed (already applied), so don't rewrite the stored keys.
+    if (!ak.value.trim() && !gt.value.trim() && !calChanged) { closeModal(); return; }
     const next = { ...secrets };
     if (ak.value.trim()) next.anthropicKey = ak.value.trim();
     if (gt.value.trim()) next.githubToken = gt.value.trim();
+    if (calChanged) { if (calId) next.calendarId = calId; else delete next.calendarId; }
     if (!next.githubToken) return toast('Een GitHub-token is nodig om iets op te slaan.', true);
     save.disabled = true; save.textContent = 'Controleren…';
     try {
@@ -1063,6 +1068,7 @@ function openSettings() {
       await putBin(P.secrets, await encJson(next), await getSha(P.secrets, next.githubToken), next.githubToken);
       secrets = next;
       updateWriteState(); renderDocs(); renderTodo();
+      if (!$('#view-planning').hidden) renderPlanning();
       closeModal(); toast('Instellingen opgeslagen.');
     } catch (e) { toast(e.message, true); save.disabled = false; save.textContent = 'Opslaan'; }
   });
@@ -1077,9 +1083,80 @@ function openSettings() {
       el('p', { class: 'hint' }, 'Maak een sleutel op console.anthropic.com → API keys. Kosten gaan via het tegoed van dat account.'),
       el('label', {}, 'GitHub-token (fine-grained, alleen deze repo, Contents: read & write)', gt),
       el('p', { class: 'hint' }, 'Beide worden versleuteld met de inloggegevens opgeslagen, zodat iedereen die kan inloggen ze kan gebruiken.'),
+      el('div', { class: 'field-label', style: 'margin-top:.5rem' }, 'Planning'),
+      el('label', {}, 'Google Agenda-ID van “klussen Steef Michiel”', cal),
+      el('p', { class: 'hint' }, 'Google Agenda op de computer → ⋮ naast de agenda → Instellingen en delen → Agenda integreren → Agenda-ID. ' +
+        'Ook versleuteld opgeslagen. Om te wijzigen is de GitHub-token nodig.'),
     ],
     actions: [el('button', { class: 'ghost', onclick: closeModal }, 'Sluiten'), save],
   });
+}
+
+// ---------- planning (Google Agenda) ----------
+// Shows only the shared calendar "klussen Steef Michiel" as Google's own embedded view. The embed
+// shows events to whoever is signed in to Google in this browser with access to that calendar.
+// The calendar id is stored encrypted in vault/secrets.bin, never in the (public) code.
+const CAL_TZ = 'Europe/Amsterdam';
+const CAL_MODES = ['MONTH', 'WEEK', 'AGENDA'];
+let calMode = CAL_MODES.includes(pref.get('cal-mode')) ? pref.get('cal-mode') : 'MONTH';
+let calSrc = '';
+for (const b of $$('[data-calmode]')) {
+  b.addEventListener('click', () => { calMode = b.dataset.calmode; pref.set('cal-mode', calMode); renderPlanning(); });
+}
+
+// Accepts the bare id, but also a pasted embed link or iCal address.
+function parseCalendarId(v) {
+  v = (v || '').trim();
+  if (!/^https?:\/\//i.test(v)) return v;
+  try {
+    const u = new URL(v);
+    const ical = u.pathname.match(/\/calendar\/ical\/([^/]+)\//);
+    return decodeURIComponent(ical?.[1] || u.searchParams.get('src') || u.searchParams.get('cid') || '') || v;
+  } catch { return v; }
+}
+
+function renderPlanning() {
+  for (const b of $$('[data-calmode]')) b.classList.toggle('active', b.dataset.calmode === calMode);
+  const wrap = $('#cal-wrap'), id = secrets.calendarId;
+  $('#cal-hint').hidden = !id;
+  if (!id) {
+    calSrc = '';
+    wrap.replaceChildren(el('div', { class: 'placeholder' },
+      el('h2', { class: 'gradient-text' }, 'Planning'),
+      el('p', { class: 'muted' }, 'Koppel eerst de Google Agenda “klussen Steef Michiel”: plak de agenda-ID in Instellingen.'),
+      el('button', { onclick: openSettings }, 'Instellingen openen')));
+    return;
+  }
+  const src = 'https://calendar.google.com/calendar/embed?' + new URLSearchParams({
+    src: id, ctz: CAL_TZ, hl: 'nl', wkst: '2', mode: calMode,
+    showTitle: '0', showPrint: '0', showTz: '0', showCalendars: '0',
+  });
+  if (src === calSrc) return;
+  calSrc = src;
+  wrap.replaceChildren(el('iframe', { class: 'cal-frame', src, title: 'Google Agenda: klussen Steef Michiel' }));
+}
+
+// Opens Google Calendar with the event already filled in; the user only has to click Save.
+const ymd = (d) => `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`;
+function calendarUrl(i) {
+  const p = new URLSearchParams({ action: 'TEMPLATE', text: i.title, ctz: CAL_TZ });
+  if (i.deadline) {   // all-day event on the deadline (end date is exclusive)
+    const day = new Date(i.deadline + 'T12:00'), next = new Date(day);
+    next.setDate(next.getDate() + 1);
+    p.set('dates', `${ymd(day)}/${ymd(next)}`);
+  }
+  p.set('details', [
+    'To-do uit TweedeDijk',
+    i.person && `Persoon: ${i.person}`,
+    `Belangrijkheid: ${IMP[i.importance] || 'Normaal'}`,
+  ].filter(Boolean).join('\n'));
+  if (secrets.calendarId) p.set('src', secrets.calendarId);   // preselects the shared calendar where Google supports it
+  return 'https://calendar.google.com/calendar/render?' + p;
+}
+function addToCalendar(i) {
+  window.open(calendarUrl(i), '_blank', 'noopener');
+  toast(`Google Agenda is geopend. Kies agenda “klussen Steef Michiel”${i.deadline ? '' : ' en een datum'} en klik op Opslaan.`);
+  if (canWrite()) saveTodo((t) => { const x = t.items.find((y) => y.id === i.id); if (x) x.agenda = Date.now(); });
 }
 
 // ---------- to-do ----------
@@ -1130,6 +1207,9 @@ function todoItem(i) {
     cb,
     el('div', {}, el('div', { class: 't-title' }, i.title), el('div', { class: 't-meta' }, meta)),
     el('div', { class: 'actions' },
+      el('button', { class: 'ghost small' + (i.agenda ? ' in-cal' : ''), onclick: () => addToCalendar(i),
+        title: i.agenda ? `Op ${fmtDateTime(i.agenda)} naar Google Agenda gestuurd. Klik om nog eens toe te voegen.` : 'Toevoegen aan Google Agenda' },
+        i.agenda ? '📅 ✓ Agenda' : '📅 Agenda'),
       el('button', { class: 'ghost small', 'data-write': true, onclick: () => editTodo(i) }, 'Bewerk'),
       el('button', { class: 'danger small', 'data-write': true, onclick: () => {
         if (confirm(`“${i.title}” verwijderen?`)) saveTodo((t) => { t.items = t.items.filter((y) => y.id !== i.id); });

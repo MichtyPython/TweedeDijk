@@ -124,7 +124,18 @@
         <div class="placeholder"><h2 class="gradient-text">Constructie</h2><p class="muted">Hier komt binnenkort meer.</p></div>
       </section>
       <section id="view-planning" class="view" hidden>
-        <div class="placeholder"><h2 class="gradient-text">Planning</h2><p class="muted">Hier komt binnenkort meer.</p></div>
+        <div class="toolbar">
+          <div class="segmented" role="group" aria-label="Agendaweergave">
+            <button data-calmode="MONTH">Maand</button>
+            <button data-calmode="WEEK">Week</button>
+            <button data-calmode="AGENDA">Lijst</button>
+          </div>
+          <span class="spacer"></span>
+          <a class="button ghost" href="https://calendar.google.com/calendar/r" target="_blank" rel="noopener">Openen in Google Agenda ↗</a>
+        </div>
+        <div id="cal-wrap"></div>
+        <p id="cal-hint" class="hint cal-hint" hidden>Zie je geen afspraken? Log in deze browser in bij Google met een account dat toegang heeft tot
+          “klussen Steef Michiel”. Op iPhone/Safari blokkeert de browser dit soms; gebruik dan “Openen in Google Agenda”.</p>
       </section>
     </main>
   </div>

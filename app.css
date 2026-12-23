@@ -502,6 +502,18 @@ dialog::backdrop { background: var(--overlay); backdrop-filter: blur(3px); }
 .row { display: flex; gap: .5rem; }
 .row input { flex: 1; }
 
+/* Planning (Google Agenda) */
+.spacer { flex: 1; }
+.button.ghost { background: transparent; color: var(--text); border: 1px solid var(--border-strong); box-shadow: none; }
+.button.ghost:hover { border-color: rgba(var(--accent-rgb), .5); background: rgba(var(--accent-rgb), .08); filter: none; box-shadow: none; }
+.cal-frame {
+  display: block; width: 100%; height: max(560px, calc(100vh - 250px));
+  border: 1px solid var(--card-border); border-radius: var(--radius); background: #fff;
+}
+.cal-hint { margin-top: .75rem; }
+button.in-cal { color: var(--ok); border-color: rgba(74, 222, 128, .35); }
+@media (max-width: 760px) { .todo-item { grid-template-columns: auto 1fr; } .todo-item .actions { grid-column: 2; flex-wrap: wrap; } }
+
 /* Placeholder tabs */
 .placeholder { text-align: center; padding: 4.5rem 1rem; border-radius: var(--radius); background: var(--panel); border: 1px dashed var(--border-strong); }
 .placeholder h2 { font-size: 1.5rem; display: inline-block; }
