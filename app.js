@@ -93,7 +93,8 @@ async function encrypt(u8) {
   const out = new Uint8Array(12 + ct.length); out.set(iv); out.set(ct, 12); return out;
 }
 async function decrypt(u8) {
-  return crypto.subtle.decrypt({ name: 'AES-GCM', iv: u8.slice(0, 12) }, key, u8.slice(12));
+  try { return await crypto.subtle.decrypt({ name: 'AES-GCM', iv: u8.slice(0, 12) }, key, u8.slice(12)); }
+  catch (e) { throw Object.assign(new Error('het bestand kon niet ontcijferd worden.'), { name: e.name }); }   // the browser gives no text
 }
 const encJson = async (obj) => encrypt(new TextEncoder().encode(JSON.stringify(obj)));
 const decJson = async (u8) => JSON.parse(new TextDecoder().decode(await decrypt(u8)));
@@ -134,10 +135,35 @@ async function ghError(r) {
   return Object.assign(new Error('GitHub: ' + msg), { status: r.status });
 }
 let tokenBroken = false;   // the stored GitHub token was rejected (expired or revoked)
+// The latest version of a file, byte for byte. The contents API guesses the character set of small files:
+// encrypted bytes that happen to look like UTF-16 come back converted, and can't be decrypted. So compare
+// with the git hash, and get the file by that hash (which is never converted) when it differs or is large.
+async function readLatest(path, token = secrets.githubToken) {
+  const r = await gh(path, {}, 'application/vnd.github.object+json', token);
+  if (r.status === 404) return null;
+  if (!r.ok) throw await ghError(r);
+  const { sha, encoding, content } = await r.json();
+  if (encoding === 'base64' && content) {
+    const bytes = b64d(content.replace(/\s/g, ''));
+    if (await gitSha(bytes) === sha) return { sha, bytes };
+  }
+  const blob = await fetch(`https://api.github.com/repos/${REPO}/git/blobs/${sha}`, {
+    headers: { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github.raw+json', 'X-GitHub-Api-Version': '2022-11-28' },
+  });
+  if (!blob.ok) throw await ghError(blob);
+  return { sha, bytes: new Uint8Array(await blob.arrayBuffer()) };
+}
+async function gitSha(bytes) {
+  const head = new TextEncoder().encode(`blob ${bytes.length}\0`), all = new Uint8Array(head.length + bytes.length);
+  all.set(head); all.set(bytes, head.length);
+  return [...new Uint8Array(await crypto.subtle.digest('SHA-1', all))].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
 async function readBin(path) {
-  let r = canWrite() && !tokenBroken ? await gh(path, {}, 'application/vnd.github.raw+json') : null;
-  if (r && (r.status === 401 || r.status === 403)) { tokenBroken = true; updateWriteState(); r = null; }
-  if (!r) r = await fetch(path, { cache: 'no-cache' });   // the published (encrypted) copy
+  if (canWrite() && !tokenBroken) {
+    try { return (await readLatest(path))?.bytes ?? null; }
+    catch (e) { if (e.status !== 401 && e.status !== 403) throw e; tokenBroken = true; updateWriteState(); }
+  }
+  const r = await fetch(path, { cache: 'no-cache' });   // the published (encrypted) copy
   if (r.status === 404) return null;
   if (!r.ok) throw new Error(`Lezen mislukt (${r.status})`);
   return new Uint8Array(await r.arrayBuffer());
@@ -200,12 +226,8 @@ async function putEnc(path, obj) {
   await putBin(path, await encJson(obj));
 }
 async function readCurrent(path, token) {
-  const r = await gh(path, {}, 'application/vnd.github.object+json', token);
-  if (r.status === 404) return null;
-  if (!r.ok) throw await ghError(r);
-  const j = await r.json();
-  const bytes = j.encoding === 'base64' && j.content ? b64d(j.content.replace(/\s/g, '')) : await readBin(path);
-  return { sha: j.sha, data: await decJson(bytes) };
+  const f = await readLatest(path, token);
+  return f && { sha: f.sha, data: await decJson(f.bytes) };
 }
 // Read-modify-write with retry, so two people editing at once don't overwrite each other.
 async function updateEnc(path, fallback, mutate, token) {
@@ -321,7 +343,7 @@ async function afterUnlock() {
   if (canWrite()) {
     try { manifest = await loadEnc(P.manifest, manifest); } catch (e) { console.warn(e); }
   }
-  try { todo = await loadEnc(P.todo, { persons: [], items: [] }); } catch { todo = { persons: [], items: [] }; }
+  try { todo = await loadEnc(P.todo, { persons: [], items: [] }); } catch (e) { toast('To-do-lijst laden mislukt: ' + e.message, true); }
   $('#login').hidden = true;
   $('#app').hidden = false;
   for (const step of [updateWriteState, renderDocs, renderTodo]) {
