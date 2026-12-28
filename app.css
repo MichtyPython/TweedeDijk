@@ -489,6 +489,9 @@ dialog::backdrop { background: var(--overlay); backdrop-filter: blur(3px); }
 .todo-item.imp-2::before { background: var(--imp-2); }
 .todo-item.imp-1::before { background: var(--imp-1); }
 .todo-item.done { opacity: .5; }
+.todo-item.context { opacity: .65; }
+.todo-sub { margin: .5rem 0 0 .8rem; padding-left: .9rem; border-left: 2px solid var(--border-strong); }
+button.pill.fold { font: inherit; color: var(--text); box-shadow: none; padding: .05rem .6rem; }
 .todo-item.done .t-title { text-decoration: line-through; }
 .todo-item input[type=checkbox] { width: 18px; height: 18px; }
 .todo-item .actions { display: flex; gap: .35rem; }
@@ -516,7 +519,7 @@ dialog::backdrop { background: var(--overlay); backdrop-filter: blur(3px); }
 .form-row { display: grid; grid-template-columns: 1fr 1fr; gap: .75rem; align-items: end; }
 .modal-body label.form-check { padding-bottom: .6rem; }
 button.in-cal { color: var(--ok); border-color: rgba(74, 222, 128, .35); }
-@media (max-width: 760px) { .todo-item { grid-template-columns: auto 1fr; } .todo-item .actions { grid-column: 2; flex-wrap: wrap; } }
+@media (max-width: 760px) { .todo-item { grid-template-columns: auto 1fr; } .todo-item .actions { grid-column: 2; flex-wrap: wrap; } .todo-sub { margin-left: .2rem; padding-left: .5rem; } }
 
 /* Placeholder tabs */
 .placeholder { text-align: center; padding: 4.5rem 1rem; border-radius: var(--radius); background: var(--panel); border: 1px dashed var(--border-strong); }

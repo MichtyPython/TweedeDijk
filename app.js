@@ -233,12 +233,13 @@ const saveManifest = async (mutate) => {
   catch (e) { try { manifest = await loadEnc(P.manifest, manifest); } catch {} renderDocs(); throw e; }
   renderDocs();
 };
-const saveTodo = async (mutate) => {
+const updateTodo = async (mutate) => {
   mutate(todo); renderTodo();
   try { todo = await updateEnc(P.todo, { persons: [], items: [] }, mutate); }
-  catch (e) { toast('Opslaan mislukt: ' + e.message, true); todo = await loadEnc(P.todo, todo); }
+  catch (e) { try { todo = await loadEnc(P.todo, todo); } catch {} renderTodo(); throw e; }
   renderTodo();
 };
+const saveTodo = (mutate) => updateTodo(mutate).catch((e) => toast('Opslaan mislukt: ' + e.message, true));
 
 async function getFile(d) {
   if (!fileCache.has(d.id)) {
@@ -1199,7 +1200,7 @@ function calendarUrl(i) {
   return templateUrl({
     title: i.title,
     dates: i.deadline ? allDayDates(i.deadline) : '',   // all-day event on the deadline
-    details: ['To-do uit TweedeDijk', i.person && `Persoon: ${i.person}`, `Belangrijkheid: ${IMP[i.importance] || 'Normaal'}`]
+    details: ['To-do uit TweedeDijk', taskParent(todo.items, i) && `Onderdeel van: ${taskParent(todo.items, i).title}`, i.person && `Persoon: ${i.person}`, `Belangrijkheid: ${IMP[i.importance] || 'Normaal'}`]
       .filter(Boolean).join('\n'),
   });
 }
@@ -1299,23 +1300,96 @@ function fillSelect(sel, first, value) {
   sel.value = [...sel.options].some((o) => o.value === value) ? value : first.value;
 }
 
+// Tasks form a tree: `parent` holds the id of the task above. A missing parent, or a circle (two people
+// moving tasks at the same moment), counts as "no parent", so a task can never disappear from the list.
+function taskParent(items, i) {
+  const up = (x) => (x.parent && items.find((y) => y.id === x.parent)) || null;
+  const seen = new Set([i.id]), parent = up(i);
+  for (let p = parent; p; p = up(p)) { if (seen.has(p.id)) return null; seen.add(p.id); }
+  return parent;
+}
+function taskTree(items) {   // parent id ('' at the top) -> tasks
+  const tree = new Map();
+  for (const i of items) {
+    const p = taskParent(items, i)?.id || '';
+    if (!tree.has(p)) tree.set(p, []);
+    tree.get(p).push(i);
+  }
+  return tree;
+}
+function tasksBelow(items, id, tree = taskTree(items)) {
+  return (tree.get(id) || []).flatMap((i) => [i, ...tasksBelow(items, i.id, tree)]);
+}
+// A finished task has no open tasks below it: ticking off goes down, reopening goes up.
+function reopenAbove(items, i) {
+  for (let p = taskParent(items, i); p; p = taskParent(items, p)) p.done = false;
+}
+function setTaskDone(items, id, done) {
+  const i = items.find((x) => x.id === id);
+  if (!i) return;
+  i.done = done;
+  if (done) for (const x of tasksBelow(items, id)) x.done = true;
+  else reopenAbove(items, i);
+}
+function changeTaskIn(items, id, { done, ...fields }) {
+  const i = items.find((x) => x.id === id);
+  if (!i) return;
+  Object.assign(i, fields);
+  if (done !== undefined) setTaskDone(items, id, done);
+  else if (!i.done) reopenAbove(items, i);
+}
+function addTasksTo(items, added) {
+  for (const i of added) if (!items.some((x) => x.id === i.id)) items.push({ ...i });
+  for (const i of added) reopenAbove(items, items.find((x) => x.id === i.id));
+}
+
+const collapsed = new Set(pref.get('todo-collapsed', '').split(',').filter(Boolean));
+function toggleTask(id) {
+  if (!collapsed.delete(id)) collapsed.add(id);
+  pref.set('todo-collapsed', [...collapsed].filter((x) => todo.items.some((i) => i.id === x)).join(','));
+  renderTodo();
+}
+
 function renderTodo() {
   fillSelect($('#todo-person'), el('option', { value: '' }, 'Niemand'), $('#todo-person').value);
   fillSelect($('#todo-filter'), el('option', { value: '*' }, 'Iedereen'), pref.get('todo-person', '*'));
   const who = $('#todo-filter').value, showDone = $('#todo-show-done').checked, sort = $('#todo-sort').value;
-  const dl = (i) => (i.deadline ? new Date(i.deadline + 'T00:00').getTime() : Infinity);
-  const items = todo.items
-    .filter((i) => (who === '*' || i.person === who) && (showDone || !i.done))
-    .sort((a, b) => (a.done - b.done)
-      || (sort === 'importance' ? (b.importance - a.importance) || (dl(a) - dl(b)) : (dl(a) - dl(b)) || (b.importance - a.importance))
-      || (a.created - b.created));
-  $('#todo-list').replaceChildren(...items.map(todoItem));
-  $('#todo-empty').hidden = items.length > 0;
+  const tree = taskTree(todo.items), rank = new Map();
+  // A task is as urgent and as important as the most urgent and important open task below it.
+  const measure = (i) => {
+    const r = { dl: i.deadline ? new Date(i.deadline + 'T00:00').getTime() : Infinity, imp: i.importance };
+    for (const k of tree.get(i.id) || []) {
+      const x = measure(k);
+      if (!k.done) { r.dl = Math.min(r.dl, x.dl); r.imp = Math.max(r.imp, x.imp); }
+    }
+    rank.set(i.id, r);
+    return r;
+  };
+  (tree.get('') || []).forEach(measure);
+  const byDeadline = (a, b) => (a.dl === b.dl ? 0 : a.dl - b.dl), byImportance = (a, b) => b.imp - a.imp;
+  const order = (a, b) => {
+    const x = rank.get(a.id), y = rank.get(b.id);
+    return (a.done - b.done) || (sort === 'importance' ? byImportance(x, y) || byDeadline(x, y) : byDeadline(x, y) || byImportance(x, y)) || (a.created - b.created);
+  };
+  // With a person chosen: that person's tasks with everything below them, plus the tasks above for context.
+  const branch = (parent, all) => (tree.get(parent) || []).filter((i) => showDone || !i.done).sort(order).map((i) => {
+    const match = all || i.person === who, kids = branch(i.id, match);
+    return match || kids.length ? todoItem(i, kids, tree.get(i.id) || [], !match) : null;
+  }).filter(Boolean);
+  const list = branch('', who === '*');
+  $('#todo-list').replaceChildren(...list);
+  $('#todo-empty').hidden = list.length > 0;
   updateWriteState($('#view-todo'));
 }
 
-function todoItem(i) {
-  const meta = [];
+function todoItem(i, kids, below, context) {
+  const meta = [], open = context || !collapsed.has(i.id);   // tasks shown only for context stay open, or matches would be hidden
+  if (below.length) {
+    const count = `${below.filter((x) => x.done).length}/${below.length} klaar`;
+    meta.push(kids.length && !context
+      ? el('button', { class: 'pill fold', type: 'button', 'aria-expanded': String(open), title: open ? 'Subtaken inklappen' : 'Subtaken uitklappen', onclick: () => toggleTask(i.id) }, `${open ? '▾' : '▸'} ${count}`)
+      : el('span', { class: 'pill' }, count));
+  }
   if (i.person) meta.push(el('span', { class: 'pill' }, '👤 ' + i.person));
   if (i.deadline) {
     const n = daysLeft(i.deadline);
@@ -1325,18 +1399,28 @@ function todoItem(i) {
   }
   meta.push(el('span', { class: 'pill' }, IMP[i.importance] || 'Normaal'));
   const cb = el('input', { type: 'checkbox', checked: i.done, 'data-write': true, 'aria-label': 'Afgerond',
-    onchange: (e) => { const done = e.target.checked; saveTodo((t) => { const x = t.items.find((y) => y.id === i.id); if (x) x.done = done; }); } });
-  return el('li', { class: `todo-item imp-${i.importance}${i.done ? ' done' : ''}` },
+    onchange: (e) => {
+      const done = e.target.checked, n = tasksBelow(todo.items, i.id).filter((x) => !x.done).length;
+      if (done && n && !confirm(`“${i.title}” heeft nog ${n} open ${n === 1 ? 'subtaak' : 'subtaken'}. Alles afvinken?`)) { e.target.checked = false; return; }
+      saveTodo((t) => setTaskDone(t.items, i.id, done));
+    } });
+  return el('li', {}, el('div', { class: `todo-item imp-${i.importance}${i.done ? ' done' : ''}${context ? ' context' : ''}` },
     cb,
     el('div', {}, el('div', { class: 't-title' }, i.title), el('div', { class: 't-meta' }, meta)),
     el('div', { class: 'actions' },
       el('button', { class: 'ghost small' + (i.agenda ? ' in-cal' : ''), onclick: () => addToCalendar(i),
         title: i.agenda ? `Op ${fmtDateTime(i.agenda)} naar Google Agenda gestuurd. Klik om nog eens toe te voegen.` : 'Toevoegen aan Google Agenda' },
         i.agenda ? '📅 ✓ Agenda' : '📅 Agenda'),
-      el('button', { class: 'ghost small', 'data-write': true, onclick: () => editTodo(i) }, 'Bewerk'),
+      el('button', { class: 'ghost small', 'data-write': true, onclick: () => taskDialog(null, i.id) }, '+ Subtaak'),
+      el('button', { class: 'ghost small', 'data-write': true, onclick: () => taskDialog(i) }, 'Bewerk'),
       el('button', { class: 'danger small', 'data-write': true, onclick: () => {
-        if (confirm(`“${i.title}” verwijderen?`)) saveTodo((t) => { t.items = t.items.filter((y) => y.id !== i.id); });
-      } }, '✕')));
+        const n = tasksBelow(todo.items, i.id).length;
+        if (confirm(`“${i.title}”${n ? ` en de ${n === 1 ? 'subtaak' : `${n} subtaken`} eronder` : ''} verwijderen?`)) saveTodo((t) => {
+          const gone = new Set([i.id, ...tasksBelow(t.items, i.id).map((x) => x.id)]);
+          t.items = t.items.filter((y) => !gone.has(y.id));
+        });
+      } }, '✕'))),
+    open && kids.length > 0 && el('ul', { class: 'todo-list todo-sub' }, kids));
 }
 
 $('#todo-form').addEventListener('submit', (e) => {
@@ -1351,24 +1435,46 @@ $('#todo-form').addEventListener('submit', (e) => {
   saveTodo((t) => { if (!t.items.some((x) => x.id === item.id)) t.items.push(item); });
 });
 
-function editTodo(i) {
-  const title = el('input', { value: i.title });
-  const person = personSelect('edit-person', true, 'Niemand', i.person);
-  const deadline = el('input', { type: 'date', value: i.deadline || '' });
-  const imp = el('select', {}, [3, 2, 1].map((v) => el('option', { value: String(v), selected: v === i.importance }, IMP[v])));
+// Every open task that `id` can be placed under, indented like the list.
+function parentSelect(id, selected) {
+  const tree = taskTree(todo.items), options = [];
+  const walk = (parent, depth) => {
+    for (const x of tree.get(parent) || []) {
+      if (x.id === id) continue;   // not under itself or its own subtasks
+      if (!x.done || x.id === selected) options.push(el('option', { value: x.id, selected: x.id === selected }, '\u2003'.repeat(depth) + x.title));
+      walk(x.id, depth + 1);
+    }
+  };
+  walk('', 0);
+  return el('select', {}, el('option', { value: '' }, '— Hoofdtaak —'), options);
+}
+// Edits task `i`, or without `i` adds a new one under `parentId`.
+function taskDialog(i, parentId = '') {
+  const title = el('input', { value: i?.title || '' });
+  const person = personSelect('edit-person', true, 'Niemand', i?.person);
+  const deadline = el('input', { type: 'date', value: i?.deadline || '' });
+  const imp = el('select', {}, [3, 2, 1].map((v) => el('option', { value: String(v), selected: v === (i?.importance ?? 2) }, IMP[v])));
+  const parent = parentSelect(i?.id, i ? taskParent(todo.items, i)?.id : parentId);
+  const save = () => {
+    const v = { title: title.value.trim() || i?.title, person: person.value, deadline: deadline.value, importance: Number(imp.value), parent: parent.value };
+    if (!v.title) return title.focus();
+    closeModal();
+    if (v.parent) collapsed.delete(v.parent);   // show where it went
+    if (i) return saveTodo((t) => changeTaskIn(t.items, i.id, v));
+    const item = { id: uid(), ...v, done: false, created: Date.now() };
+    saveTodo((t) => addTasksTo(t.items, [item]));
+  };
+  title.addEventListener('keydown', (e) => { if (e.key === 'Enter' && canWrite()) { e.preventDefault(); save(); } });
   openModal({
-    title: 'Taak bewerken',
-    body: [el('label', {}, 'Taak', title), el('label', {}, 'Persoon', person),
+    title: i ? 'Taak bewerken' : 'Nieuwe subtaak',
+    body: [el('label', {}, 'Taak', title), el('label', {}, 'Valt onder', parent), el('label', {}, 'Persoon', person),
            el('label', {}, 'Deadline', deadline), el('label', {}, 'Belangrijkheid', imp)],
     actions: [
       el('button', { class: 'ghost', onclick: closeModal }, 'Annuleren'),
-      el('button', { 'data-write': true, onclick: () => {
-        const v = { title: title.value.trim() || i.title, person: person.value, deadline: deadline.value, importance: Number(imp.value) };
-        closeModal();
-        saveTodo((t) => { const x = t.items.find((y) => y.id === i.id); if (x) Object.assign(x, v); });
-      } }, 'Opslaan'),
+      el('button', { 'data-write': true, onclick: save }, i ? 'Opslaan' : 'Toevoegen'),
     ],
   });
+  title.focus();
 }
 
 $('#manage-persons').addEventListener('click', personsDialog);
@@ -1409,7 +1515,7 @@ function personsDialog() {
 // notes and to-do's; with tools it searches and reads the documents themselves. The loop runs in this
 // browser with the stored Claude key. Stored encrypted:
 //   vault/chats/index.bin   { chats: [{ id, title, renamed, created, updated }] }
-//   vault/chats/<id>.bin    { messages: [{ id, role, text, t, files, docs, used, facts, stopped }] }
+//   vault/chats/<id>.bin    { messages: [{ id, role, text, t, files, docs, used, facts, todos, stopped }] }
 //   vault/chats/context.bin { text, facts: [{ id, text, t, chat }] }: background, plus facts approved with "Onthouden"
 //   vault/chat-files/<id>   files uploaded in a chat
 //   vault/text/<id>.bin     { pages: [text] }, extracted once per document so searching is fast
@@ -1513,6 +1619,13 @@ async function pageImages(d, numbers) {
 const docParam = { type: 'string', description: 'id van het document (8 tekens), zoals in de documentenlijst' };
 const chatTool = (name, description, properties, required) =>
   ({ name, description, input_schema: { type: 'object', properties, required, additionalProperties: false } });
+const taskFields = {
+  persoon: { type: 'string', description: 'Naam uit de lijst Personen; leeg voor niemand' },
+  deadline: { type: 'string', description: 'Datum als JJJJ-MM-DD; leeg voor geen deadline' },
+  belang: { type: 'string', enum: ['Hoog', 'Normaal', 'Laag'] },
+};
+const taskTitle = { type: 'string', description: 'Korte omschrijving van de taak' };
+const taskUnder = { type: 'string', description: 'id van de bestaande taak waar deze onder valt; leeg voor een hoofdtaak' };
 const CHAT_TOOLS = [
   chatTool('zoek_in_documenten',
     'Doorzoekt de volledige tekst van alle documenten en van de bijlagen in deze chat op trefwoorden, en geeft de best passende ' +
@@ -1530,6 +1643,17 @@ const CHAT_TOOLS = [
   chatTool('actuele_gegevens',
     'Geeft de documentenlijst, notities en to-do-lijst zoals ze nu zijn. Gebruik dit als ze sinds het begin van het gesprek gewijzigd kunnen zijn.',
     {}, []),
+  chatTool('voeg_taken_toe',
+    'Zet een of meer taken op de to-do-lijst. Ze worden direct opgeslagen, dus gebruik dit alleen als de gebruiker erom vraagt. ' +
+    'Vul persoon, deadline en belang alleen in als de gebruiker die noemt of ze duidelijk uit het gesprek volgen. ' +
+    'Taken kunnen subtaken hebben: geef die mee in subtaken, of gebruik onder voor een subtaak van een bestaande taak.',
+    { taken: { type: 'array', items: { type: 'object', properties: { titel: taskTitle, ...taskFields, onder: taskUnder,
+      subtaken: { type: 'array', items: { type: 'object', properties: { titel: taskTitle, ...taskFields }, required: ['titel'], additionalProperties: false } } },
+      required: ['titel'], additionalProperties: false } } }, ['taken']),
+  chatTool('wijzig_taak',
+    'Wijzigt of verplaatst een bestaande taak op de to-do-lijst, of vinkt die af. Afvinken geldt ook voor alle subtaken eronder. Wordt direct opgeslagen, dus gebruik dit alleen als de gebruiker erom vraagt. Geef alleen de velden mee die veranderen.',
+    { taak: { type: 'string', description: 'id van de taak (8 tekens), zoals in de to-do-lijst' }, titel: { type: 'string' }, ...taskFields, onder: taskUnder,
+      afgerond: { type: 'boolean', description: 'true om af te vinken, false om weer open te zetten' } }, ['taak']),
   chatTool('zoek_in_chats',
     'Doorzoekt eerdere chats van de groep op trefwoorden. Gebruik dit als de gebruiker naar een eerder gesprek verwijst of als iets waarschijnlijk al eens besproken is.',
     { zoekwoorden: { type: 'string', description: 'Een of meer trefwoorden, gescheiden door spaties' } }, ['zoekwoorden']),
@@ -1611,12 +1735,85 @@ async function freshChat(c) {
   return cached && (chatRuns.has(c.id) || c.unsaved || (cached.messages.at(-1)?.t || 0) >= c.updated) ? cached : loadChat(c.id);
 }
 
+// Checks what Claude filled in and turns it into the fields of a stored task.
+function taskValues(input) {
+  const v = {};
+  if (input.titel !== undefined) {
+    v.title = String(input.titel).trim();
+    if (!v.title) throw new Error('de titel ontbreekt');
+  }
+  if (input.persoon !== undefined) {
+    const name = String(input.persoon).trim();
+    v.person = name && todo.persons.find((p) => plain(p) === plain(name));
+    if (v.person === undefined) throw new Error(`“${name}” staat niet in de lijst Personen (${todo.persons.join(', ') || 'die is leeg'}). De gebruiker kan personen toevoegen op het tabblad To-do.`);
+  }
+  if (input.deadline !== undefined) {
+    v.deadline = String(input.deadline).trim();
+    const t = new Date(v.deadline + 'T00:00Z');
+    if (v.deadline && (!/^\d{4}-\d\d-\d\d$/.test(v.deadline) || isNaN(t) || t.toISOString().slice(0, 10) !== v.deadline)) throw new Error(`“${v.deadline}” is geen geldige datum (JJJJ-MM-DD)`);
+  }
+  if (input.belang !== undefined) {
+    v.importance = Number(Object.keys(IMP).find((k) => IMP[k] === input.belang));
+    if (!v.importance) throw new Error('belang moet Hoog, Normaal of Laag zijn');
+  }
+  if (input.onder !== undefined) {
+    v.parent = String(input.onder).trim() && findTask(input.onder)?.id;
+    if (v.parent === undefined) throw new Error(`geen taak met id “${input.onder}” om onder te zetten`);
+  }
+  if (input.afgerond !== undefined) {
+    if (typeof input.afgerond !== 'boolean') throw new Error('afgerond moet true of false zijn');
+    v.done = input.afgerond;
+  }
+  return v;
+}
+const taskLine = (i) => [i.title, i.person, i.deadline && 'deadline ' + new Date(i.deadline + 'T00:00').toLocaleDateString('nl-NL', { weekday: 'short', day: 'numeric', month: 'long', year: 'numeric' }),
+  i.importance !== 2 && `belang: ${IMP[i.importance]}`, taskParent(todo.items, i) && `onder “${taskParent(todo.items, i).title}”`].filter(Boolean).join(' · ');
+const findTask = (ref) => { ref = String(ref || '').trim(); return ref.length < 8 ? null : todo.items.find((i) => i.id.startsWith(ref)) || null; };
+
+async function addTasks(input, run) {
+  if (!Array.isArray(input.taken) || !input.taken.length) throw new Error('geef minstens één taak');
+  todo = await loadEnc(P.todo, todo);
+  const items = [];
+  const build = (x, parent) => {
+    if (!x?.titel) throw new Error('de titel ontbreekt');
+    const i = { id: uid(), person: '', deadline: '', importance: 2, parent, ...taskValues(x), done: false, created: Date.now() + items.length };
+    items.push(i);
+    if (x.subtaken !== undefined && !Array.isArray(x.subtaken)) throw new Error('subtaken moet een lijst zijn');
+    for (const s of x.subtaken || []) build({ ...s, onder: undefined }, i.id);
+  };
+  for (const x of input.taken) build(x, '');
+  // Also protects against adding a task twice when a failed answer is retried.
+  const double = items.find((i) => todo.items.some((x) => !x.done && plain(x.title) === plain(i.title) && (taskParent(todo.items, x)?.id || '') === i.parent));
+  if (double) throw new Error(`er staat al een open taak “${double.title}” op die plek; er is niets toegevoegd`);
+  await updateTodo((t) => addTasksTo(t.items, items));
+  run.todos.push(...items.map((i) => ({ action: 'Toegevoegd', text: taskLine(i) })));
+  return 'Toegevoegd en opgeslagen:\n' + items.map((i) => `- [${shortId(i.id)}] ${taskLine(i)}`).join('\n');
+}
+async function changeTask(input, run) {
+  todo = await loadEnc(P.todo, todo);
+  const id = findTask(input.taak)?.id;
+  if (!id) throw new Error(`geen taak met id “${input.taak}”`);
+  const v = taskValues(input);
+  if (!Object.keys(v).length) throw new Error('geef minstens één veld om te wijzigen');
+  if (v.parent && (v.parent === id || tasksBelow(todo.items, id).some((x) => x.id === v.parent))) throw new Error('een taak kan niet onder zichzelf of een eigen subtaak vallen');
+  await updateTodo((t) => changeTaskIn(t.items, id, v));
+  const now = todo.items.find((i) => i.id === id);
+  if (!now) throw new Error('de taak is intussen verwijderd');
+  run.todos.push({ action: v.done ? 'Afgerond' : v.done === false ? 'Weer open' : 'Gewijzigd', text: taskLine(now) });
+  return `Opgeslagen: [${now.done ? 'x' : ' '}] ${taskLine(now)}`;
+}
+
 async function runChatTool(name, input, run, chatId) {
   const status = (s) => { run.status = s; drawRun(chatId); };
   if (name === 'actuele_gegevens') {
     status('Haalt de actuele gegevens op…');
     if (canWrite()) { manifest = await loadEnc(P.manifest, manifest); todo = await loadEnc(P.todo, todo); }
     return docList() + '\n\n' + todoText();
+  }
+  if (name === 'voeg_taken_toe' || name === 'wijzig_taak') {
+    if (!canWrite()) throw new Error('opslaan kan niet: er is geen GitHub-token ingesteld (zie Instellingen)');
+    status('Werkt de to-do-lijst bij…');
+    return name === 'wijzig_taak' ? changeTask(input, run) : addTasks(input, run);
   }
   if (name === 'zoek_in_chats') {
     status(`Zoekt in eerdere chats naar “${input.zoekwoorden}”…`);
@@ -1684,6 +1881,8 @@ const CHAT_SYSTEM = [
   'Onthouden feiten zijn door de groep goedgekeurd. Vertelt of besluit de gebruiker iets dat ook in latere chats van belang is, stel het dan voor met stel_feit_voor. Beweer niet dat het al onthouden is.',
   'Eerdere chats kun je doorzoeken en lezen. Wat daarin staat kan achterhaald of fout zijn; documenten en onthouden feiten gaan voor. ' +
     'Verwijs naar een chat met precies zo\'n link: [Titel van de chat](#chat:1a2b3c4d).',
+  'Je kunt taken op de to-do-lijst zetten, wijzigen en afvinken, maar alleen als de gebruiker daarom vraagt; opper een taak anders alleen in je antwoord. ' +
+    'Zeg pas dat het gelukt is als het hulpmiddel dat meldt, en noem geen taak-id\'s in je antwoord. Taken verwijderen kan alleen de gebruiker zelf, op het tabblad To-do.',
   'Verder kun je niets wijzigen op de website en je kunt de Google Agenda op het tabblad Planning niet zien.',
 ].join('\n');
 
@@ -1694,9 +1893,13 @@ function docHead(d) {
   return `[${shortId(d.id)}] ${d.title} (${d.name}${where} · toegevoegd ${fmtDate(d.added || d.modified)})${notes}`;
 }
 const docList = () => `# Documenten (${manifest.docs.length})\n\n` + (sortedDocs().map(docHead).join('\n') || 'Geen documenten.');
-const todoText = () => '# To-do-lijst\n\n' + (todo.items.map((i) =>
-  `- [${i.done ? 'x' : ' '}] ${i.title}${i.person ? ` · ${i.person}` : ''}${i.deadline ? ` · deadline ${i.deadline}` : ''} · belang: ${IMP[i.importance] || 'Normaal'}`
-).join('\n') || 'Geen taken.') + (todo.persons.length ? `\n\nPersonen: ${todo.persons.join(', ')}` : '');
+function todoText() {
+  const tree = taskTree(todo.items);
+  const lines = (parent, indent) => (tree.get(parent) || []).flatMap((i) => [
+    `${indent}- [${i.done ? 'x' : ' '}] (id ${shortId(i.id)}) ${i.title}${i.person ? ` · ${i.person}` : ''}${i.deadline ? ` · deadline ${i.deadline}` : ''} · belang: ${IMP[i.importance] || 'Normaal'}`,
+    ...lines(i.id, indent + '  ')]);
+  return '# To-do-lijst (ingesprongen = subtaak)\n\n' + (lines('', '').join('\n') || 'Geen taken.') + (todo.persons.length ? `\n\nPersonen: ${todo.persons.join(', ')}` : '');
+}
 
 const findFact = (ref) => { ref = String(ref || '').trim(); return ref.length < 8 ? null : chatContext.facts.find((f) => f.id.startsWith(ref)) || null; };
 const setChatContext = (c) => { chatContext = { text: c.text || '', facts: c.facts || [] }; };
@@ -1723,7 +1926,7 @@ async function buildChatSystem() {
 // A stored message as API content. Images go along the first time; later Claude can look them up again.
 async function userContent(m, withImages) {
   const files = m.files || [], docs = (m.docs || []).map((id) => manifest.docs.find((d) => d.id === id)).filter(Boolean);
-  const text = [`(Verstuurd: ${fmtDateTime(m.t)})`,
+  const text = [`(Verstuurd: ${new Date(m.t).toLocaleString('nl-NL', { dateStyle: 'full', timeStyle: 'short' })})`,
     docs.length && 'De gebruiker verwijst naar deze documenten: ' + docs.map((d) => `[${shortId(d.id)}] ${d.title}`).join('; '),
     files.length && 'De gebruiker heeft deze bijlagen toegevoegd (leesbaar met de hulpmiddelen): ' + files.map((d) => `[${shortId(d.id)}] ${d.name}`).join('; '),
     m.text].filter(Boolean).join('\n\n');
@@ -1735,7 +1938,7 @@ async function userContent(m, withImages) {
 async function answerChat(id) {
   if (chatRuns.has(id)) return;
   const chat = chatCache.get(id);
-  const run = { text: '', status: 'Denkt na…', abort: new AbortController(), used: new Set(), facts: [] };
+  const run = { text: '', status: 'Denkt na…', abort: new AbortController(), used: new Set(), facts: [], todos: [] };
   chatRuns.set(id, run); chatErrors.delete(id);
   renderChat();
   const { signal } = run.abort;
@@ -1796,7 +1999,7 @@ async function answerChat(id) {
   }
   // A stopped answer keeps what was already written; a failed one can be retried.
   if (!failed && (run.text || signal.aborted)) {
-    chat.messages.push({ id: uid(), role: 'assistant', text: run.text, t: Date.now(), used: [...run.used], ...(run.facts.length ? { facts: run.facts } : {}), ...(signal.aborted ? { stopped: true } : {}) });
+    chat.messages.push({ id: uid(), role: 'assistant', text: run.text, t: Date.now(), used: [...run.used], ...(run.facts.length ? { facts: run.facts } : {}), ...(run.todos.length ? { todos: run.todos } : {}), ...(signal.aborted ? { stopped: true } : {}) });
   }
   if (failed) chatErrors.set(id, failed);
   chatRuns.delete(id);
@@ -2049,6 +2252,9 @@ function chatMessage(m) {
   return el('div', { class: 'msg assistant' }, m.text && chatMarkdown(m.text),
     m.stopped && el('p', { class: 'hint' }, 'Gestopt.'),
     used.length > 0 && el('div', { class: 'attach-row' }, el('small', { class: 'muted' }, 'Gelezen:'), used.map((d) => sourceChip(d, '📄'))),
+    m.todos?.length > 0 && el('div', { class: 'fact' }, el('div', { class: 'field-label' }, 'To-do-lijst'),
+      m.todos.map((t) => el('div', {}, `✓ ${t.action}: ${t.text}`)),
+      el('div', { class: 'attach-row' }, el('button', { class: 'ghost small', onclick: () => $('[data-view=todo]').click() }, 'Bekijk to-do-lijst'))),
     (m.facts || []).map((f) => factCard(f, currentChat)),
     m.text && el('div', { class: 'msg-actions' }, el('button', { class: 'linkish', onclick: () =>
       navigator.clipboard.writeText(m.text).then(() => toast('Gekopieerd.'), () => toast('Kopiëren mislukt.', true)) }, 'Kopiëren'),
