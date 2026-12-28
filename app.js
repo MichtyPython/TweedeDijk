@@ -37,7 +37,8 @@ let key = null;       // CryptoKey (AES-GCM)
 let rawKey = null;    // Uint8Array, used for deterministic document ids
 let manifest = { docs: [] };
 let todo = { persons: [], items: [] };
-let secrets = {};     // { anthropicKey, githubToken }
+let secrets = {};     // { anthropicKey, githubToken, calendarId }
+let secretsFailed = false;   // they exist but could not be read; never treat that as "nothing set"
 const busy = new Set();          // doc ids being summarized
 const fileCache = new Map();     // id -> ArrayBuffer (decrypted)
 const summaryCache = new Map();  // id -> summary object
@@ -198,8 +199,8 @@ async function loadEnc(path, fallback) {
 async function putEnc(path, obj) {
   await putBin(path, await encJson(obj));
 }
-async function readCurrent(path) {
-  const r = await gh(path, {}, 'application/vnd.github.object+json');
+async function readCurrent(path, token) {
+  const r = await gh(path, {}, 'application/vnd.github.object+json', token);
   if (r.status === 404) return null;
   if (!r.ok) throw await ghError(r);
   const j = await r.json();
@@ -207,15 +208,15 @@ async function readCurrent(path) {
   return { sha: j.sha, data: await decJson(bytes) };
 }
 // Read-modify-write with retry, so two people editing at once don't overwrite each other.
-async function updateEnc(path, fallback, mutate) {
+async function updateEnc(path, fallback, mutate, token) {
   for (let attempt = 0; ; attempt++) {
-    let cur = await readCurrent(path);
+    let cur = await readCurrent(path, token);
     const w = written.get(path);
     if (w?.data && (!cur || cur.sha === w.prevSha)) cur = { sha: w.sha, data: structuredClone(w.data) };  // stale read
     const data = cur ? cur.data : structuredClone(fallback);
     mutate(data);
     try {
-      await putOnce(path, await encJson(data), cur?.sha);
+      await putOnce(path, await encJson(data), cur?.sha, token);
       written.get(path).data = structuredClone(data);
       return data;
     } catch (e) {
@@ -296,10 +297,27 @@ async function resumeSession() {
   await afterUnlock();
 }
 
+// The first read comes from the published copy, because the GitHub token is inside this very file. That
+// copy can be briefly unavailable or old around an update, so: try again, then read the latest from GitHub.
+async function loadSecrets() {
+  let found = null, failed = false;
+  for (const wait of [0, 500, 1500]) {
+    if (wait) await sleep(wait);
+    try { found = await loadEnc(P.secrets, null); failed = false; } catch (e) { console.warn('sleutels laden', e); failed = true; }
+    if (found) break;
+  }
+  secretsFailed = failed;
+  if (!found) return;
+  secrets = found;
+  if (canWrite()) {
+    try { secrets = (await loadEnc(P.secrets, null)) || found; } catch (e) { console.warn('sleutels verversen', e); }
+  }
+}
+
 // Runs once the key is known to be right. A problem while loading or drawing is reported, but never
 // throws the key away: the app stays usable (and able to save) instead of half-logged-in.
 async function afterUnlock() {
-  try { secrets = (await loadEnc(P.secrets, {})) || {}; } catch { secrets = {}; }
+  await loadSecrets();
   if (canWrite()) {
     try { manifest = await loadEnc(P.manifest, manifest); } catch (e) { console.warn(e); }
   }
@@ -319,7 +337,9 @@ $('#logout').addEventListener('click', () => {
 function updateWriteState(root = document) {
   const banner = $('#readonly-banner');
   banner.hidden = canWrite() && !tokenBroken;
-  banner.firstChild.textContent = tokenBroken
+  banner.firstChild.textContent = secretsFailed
+    ? 'De opgeslagen sleutels konden niet geladen worden. Ze zijn niet gewist: ververs de pagina over een minuut. '
+    : tokenBroken
     ? 'De GitHub-token werkt niet meer (verlopen?). Je ziet de laatst gepubliceerde versie; opslaan lukt pas met een nieuwe token. '
     : 'Alleen-lezen: er is nog geen GitHub-token ingesteld, dus uploaden en opslaan werkt nog niet. ';
   for (const b of $$('[data-write]', root)) {
@@ -1085,28 +1105,35 @@ function openSettings() {
   // and fill it in on the login screen afterwards. The text is masked with CSS instead.
   const secretAttrs = { type: 'text', class: 'secret-input', autocomplete: 'off', spellcheck: 'false', autocapitalize: 'off',
                         'data-1p-ignore': true, 'data-lpignore': 'true', 'data-bwignore': true, 'data-form-type': 'other' };
-  const ak = el('input', { ...secretAttrs, placeholder: secrets.anthropicKey ? 'Ingesteld ✓ (laat leeg om te behouden)' : 'sk-ant-…' });
-  const gt = el('input', { ...secretAttrs, placeholder: secrets.githubToken ? 'Ingesteld ✓ (laat leeg om te behouden)' : 'github_pat_…' });
-  const cal = el('input', { autocomplete: 'off', spellcheck: 'false', value: secrets.calendarId || '', placeholder: '…@group.calendar.google.com' });
+  const unknown = 'Kon niet geladen worden (laat leeg om te behouden)';
+  const ak = el('input', { ...secretAttrs, placeholder: secretsFailed ? unknown : secrets.anthropicKey ? 'Ingesteld ✓ (laat leeg om te behouden)' : 'sk-ant-…' });
+  const gt = el('input', { ...secretAttrs, placeholder: secretsFailed ? unknown : secrets.githubToken ? 'Ingesteld ✓ (laat leeg om te behouden)' : 'github_pat_…' });
+  const cal = el('input', { autocomplete: 'off', spellcheck: 'false', value: secrets.calendarId || '', placeholder: secretsFailed ? unknown : '…@group.calendar.google.com' });
   const save = el('button', {}, 'Opslaan');
   save.addEventListener('click', async () => {
     const calId = parseCalendarId(cal.value);
     const calChanged = calId !== (secrets.calendarId || '');
     // Nothing changed: only the look changed (already applied), so don't rewrite the stored keys.
     if (!ak.value.trim() && !gt.value.trim() && !calChanged) { closeModal(); return; }
-    const next = { ...secrets };
-    if (ak.value.trim()) next.anthropicKey = ak.value.trim();
-    if (gt.value.trim()) next.githubToken = gt.value.trim();
-    if (calChanged) { if (calId) next.calendarId = calId; else delete next.calendarId; }
-    if (!next.githubToken) return toast('Een GitHub-token is nodig om iets op te slaan.', true);
+    const newKey = ak.value.trim(), newToken = gt.value.trim(), token = newToken || secrets.githubToken;
+    // Catches a password or other text that ended up in these fields.
+    if (newKey && !/^sk-ant-\S{20,}$/.test(newKey)) return toast('Dit is geen Claude API-sleutel: die begint met sk-ant-. Er is niets gewijzigd.', true);
+    if (newToken && !/^(github_pat_|ghp_)\S{20,}$/.test(newToken)) return toast('Dit is geen GitHub-token: die begint met github_pat_. Er is niets gewijzigd.', true);
+    if (calChanged && !calId && !confirm('De Google Agenda-ID verwijderen?')) return;
+    if (!token) return toast('Een GitHub-token is nodig om iets op te slaan.', true);
     save.disabled = true; save.textContent = 'Controleren…';
     try {
-      const r = await fetch(`https://api.github.com/repos/${REPO}`, { headers: { Authorization: `Bearer ${next.githubToken}` }, cache: 'no-store' });
+      const r = await fetch(`https://api.github.com/repos/${REPO}`, { headers: { Authorization: `Bearer ${token}` }, cache: 'no-store' });
       if (!r.ok) throw new Error('GitHub-token werkt niet (' + r.status + ').');
       const repo = await r.json();
       if (!repo.permissions?.push) throw new Error('GitHub-token heeft geen schrijfrechten op de repo.');
-      await putBin(P.secrets, await encJson(next), await getSha(P.secrets, next.githubToken), next.githubToken);
-      secrets = next;
+      // Change only what was filled in, on top of what is stored now, so nothing else can get lost.
+      secrets = await updateEnc(P.secrets, {}, (s) => {
+        if (newKey) s.anthropicKey = newKey;
+        if (newToken) s.githubToken = newToken;
+        if (calChanged) { if (calId) s.calendarId = calId; else delete s.calendarId; }
+      }, token);
+      secretsFailed = false;
       tokenBroken = false;
       updateWriteState(); renderDocs(); renderTodo();
       if (!$('#view-planning').hidden) renderPlanning();
@@ -2379,5 +2406,32 @@ chatMain.addEventListener('dragover', (e) => { if (e.dataTransfer.types.includes
 chatMain.addEventListener('dragleave', (e) => { if (!chatMain.contains(e.relatedTarget)) chatMain.classList.remove('drop'); });
 chatMain.addEventListener('drop', (e) => { chatMain.classList.remove('drop'); if (e.dataTransfer.files.length) { e.preventDefault(); addChatFiles([...e.dataTransfer.files]); } });
 window.addEventListener('beforeunload', (e) => { if (chatRuns.size) e.preventDefault(); });
+
+// ---------- new version of the site ----------
+// Browsers may keep using app.js and app.css for ten minutes after an update. Compare what this tab
+// started with to what is online, and offer a button that fetches the new files. No Ctrl+F5 needed.
+const SITE_FILES = [location.pathname, 'app.js', 'app.css'];
+const siteFiles = (cache) => Promise.all(SITE_FILES.map(async (f) => {
+  const r = await fetch(f, { cache });
+  if (!r.ok) throw new Error(`${f}: ${r.status}`);
+  return r.text();
+}));
+const runningSite = siteFiles('default').catch(() => null);
+let versionChecked = 0;
+async function checkVersion() {
+  if (document.hidden || Date.now() - versionChecked < 60000) return;
+  versionChecked = Date.now();
+  try {
+    const mine = await runningSite, online = await siteFiles('no-cache');
+    if (mine) $('#update-banner').hidden = mine.every((x, n) => x === online[n]);
+  } catch (e) { console.warn('versie', e); }
+}
+$('#update-now').addEventListener('click', async () => {
+  try { await siteFiles('reload'); } catch (e) { console.warn('versie', e); }
+  location.reload();
+});
+window.addEventListener('focus', checkVersion);
+setInterval(checkVersion, 5 * 60000);
+checkVersion();
 
 resumeSession();
