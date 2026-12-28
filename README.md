@@ -35,7 +35,9 @@ Use **+ PDF toevoegen** on the site. For bulk imports from this PC:
 ## Chat
 
 Claude gets the project background (button in the Chat tab), all summaries, notes and to-do's, and
-can search and read every document page by page. It uses the same Claude API key. Chats, files
+can search and read every document page by page. It can also search earlier
+chats, and it proposes facts worth keeping: those are only stored (in the project background) after
+someone clicks **Onthouden**. It uses the same Claude API key. Chats, files
 uploaded in a chat, and the extracted document text (`vault/text/`) are stored encrypted. The login
 is shared, so everybody who can log in sees all chats.
 

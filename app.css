@@ -559,8 +559,10 @@ button.in-cal { color: var(--ok); border-color: rgba(74, 222, 128, .35); }
 .msg .markdown > :last-child { margin-bottom: 0; }
 .msg .markdown table { display: block; overflow-x: auto; }
 .msg p.error, .msg p.hint { margin: 0; }
-.msg-actions { font-size: .82rem; }
+.msg-actions { display: flex; gap: 1rem; font-size: .82rem; }
 .cite { font-size: .92em; }
+.fact { width: 100%; display: grid; gap: .4rem; padding: .7rem .95rem; background: var(--inset); border: 1px solid var(--border); border-radius: var(--radius-sm); overflow-wrap: anywhere; }
+.fact-list { display: grid; gap: .5rem; }
 .attach-row, .chat-pending { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem; }
 .attach { display: inline-flex; align-items: center; gap: .3rem; max-width: 100%; white-space: normal; text-align: left; overflow-wrap: anywhere; padding: .15rem .6rem; font-size: .8rem; font-weight: 400; background: var(--chip); color: var(--text-2); border: 1px solid var(--border); border-radius: 8px; box-shadow: none; }
 .attach button { background: none; color: var(--muted); padding: 0 .2rem; box-shadow: none; font-size: .75rem; }
