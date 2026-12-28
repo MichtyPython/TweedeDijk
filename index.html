@@ -49,6 +49,7 @@
         <button data-view="todo">To-do</button>
         <button data-view="constructie">Constructie</button>
         <button data-view="planning">Planning</button>
+        <button data-view="chat">Chat</button>
       </nav>
       <button id="settings-btn" class="ghost" title="Instellingen" aria-label="Instellingen">⚙<span class="btn-label"> Instellingen</span></button>
       <button id="logout" class="ghost">Uitloggen</button>
@@ -137,6 +138,40 @@
         <div id="cal-wrap"></div>
         <p id="cal-hint" class="hint cal-hint" hidden>Zie je geen afspraken? Log in deze browser in bij Google met een account dat toegang heeft tot
           “klussen Steef Michiel”. Op iPhone/Safari blokkeert de browser dit soms; gebruik dan “Openen in Google Agenda”.</p>
+      </section>
+
+      <!-- Chat -->
+      <section id="view-chat" class="view" hidden>
+        <div id="chat" class="chat">
+          <aside class="chat-side" aria-label="Chats">
+            <button id="chat-new">+ Nieuwe chat</button>
+            <input id="chat-search" type="search" placeholder="Zoek in chats…" aria-label="Zoek in chats">
+            <div id="chat-list" class="chat-list"></div>
+            <p id="chat-none" class="hint" hidden></p>
+            <button id="chat-context" class="ghost small">Achtergrond van het project</button>
+          </aside>
+          <div class="chat-main">
+            <div class="chat-head">
+              <button id="chat-show-list" class="ghost small">☰ Chats</button>
+              <strong id="chat-title">Nieuwe chat</strong>
+              <button id="chat-rename" class="ghost small" data-write hidden>Hernoemen</button>
+              <button id="chat-delete" class="danger small" data-write hidden>Verwijderen</button>
+            </div>
+            <div id="chat-thread" class="chat-thread"></div>
+            <form id="chat-form" class="chat-form">
+              <div id="chat-pending" class="chat-pending"></div>
+              <textarea id="chat-input" rows="1" placeholder="Stel een vraag…" aria-label="Je vraag"></textarea>
+              <div class="chat-buttons">
+                <button id="chat-upload" type="button" class="ghost small">📎 Bestand</button>
+                <button id="chat-docs" type="button" class="ghost small">📄 Document van de site</button>
+                <span class="spacer"></span>
+                <button id="chat-send" type="submit" class="small">Versturen</button>
+                <button id="chat-stop" type="button" class="danger small" hidden>Stoppen</button>
+              </div>
+              <input id="chat-file" type="file" multiple accept=".pdf,.png,.jpg,.jpeg,.webp,.gif,.txt,.md,.csv,.json" hidden>
+            </form>
+          </div>
+        </div>
       </section>
     </main>
   </div>

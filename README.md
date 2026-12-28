@@ -2,7 +2,8 @@
 
 Private group site on GitHub Pages: https://michtypython.github.io/TweedeDijk/
 
-Tabs: **Documenten** (PDFs with Claude summaries and notes), **To-do**, **Constructie**, **Planning**.
+Tabs: **Documenten** (PDFs with Claude summaries and notes), **To-do**, **Constructie**, **Planning**,
+**Chat** (ask Claude about the project).
 
 ## How the protection works
 
@@ -30,6 +31,13 @@ Use **+ PDF toevoegen** on the site. For bulk imports from this PC:
    folders on the site.
 3. `node tools/encrypt.mjs` and enter the login
 4. `git add -A`, `git commit -m "Update vault"`, `git push`
+
+## Chat
+
+Claude gets the project background (button in the Chat tab), all summaries, notes and to-do's, and
+can search and read every document page by page. It uses the same Claude API key. Chats, files
+uploaded in a chat, and the extracted document text (`vault/text/`) are stored encrypted. The login
+is shared, so everybody who can log in sees all chats.
 
 ## Testing locally
 
