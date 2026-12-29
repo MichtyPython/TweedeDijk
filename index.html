@@ -126,8 +126,21 @@
         <p id="todo-empty" class="empty" hidden>Geen taken.</p>
       </section>
 
+      <!-- Constructie -->
       <section id="view-constructie" class="view" hidden>
-        <div class="placeholder"><h2 class="gradient-text">Constructie</h2><p class="muted">Hier komt binnenkort meer.</p></div>
+        <div class="toolbar work-bar">
+          <div id="work-now-text" aria-live="polite"></div>
+          <div id="work-nav" class="work-nav" hidden>
+            <button class="ghost" data-work-scroll="-1" aria-label="Naar eerder">←</button>
+            <button id="work-to-now" class="ghost">Naar nu</button>
+            <button class="ghost" data-work-scroll="1" aria-label="Naar later">→</button>
+          </div>
+          <button id="work-add" data-write>+ Werkzaamheid</button>
+        </div>
+        <p id="work-empty" class="empty"></p>
+        <div id="work-scroll" class="work-scroll" tabindex="0" role="region" aria-label="Tijdlijn van de werkzaamheden" hidden>
+          <ol id="work-line" class="work-line"></ol>
+        </div>
       </section>
       <!-- Onkosten -->
       <section id="view-onkosten" class="view" hidden>

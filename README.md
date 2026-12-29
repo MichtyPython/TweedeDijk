@@ -45,6 +45,12 @@ downloads it as an editable Word file. It uses the same Claude API key. Chats, f
 uploaded in a chat, and the extracted document text (`vault/text/`) are stored encrypted. The login
 is shared, so everybody who can log in sees all chats.
 
+## Constructie
+
+A horizontal timeline of all the work, in order. Work that happens at the same time stands below each other. Each tile has a
+status (Toekomst, Bezig, Afgerond), set by hand; the **Nu** marker follows from it. Click a tile for the summary and
+the planning (who comes when, to do what). Dates are optional. Stored in `vault/construction.bin`.
+
 ## Onkosten
 
 Take a photo of a receipt or pick PDFs/photos. The file is first stored encrypted (`vault/expense-files/`), then
