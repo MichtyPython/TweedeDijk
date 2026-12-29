@@ -50,6 +50,8 @@ is shared, so everybody who can log in sees all chats.
 A horizontal timeline of all the work, in order. Work that happens at the same time stands below each other. Each tile has a
 status (Toekomst, Bezig, Afgerond), set by hand; the **Nu** marker follows from it. Click a tile for the summary and
 the planning (who comes when, to do what). Dates are optional. Stored in `vault/construction.bin`.
+Each tile can hold photos, stored encrypted in `vault/construction-files/`; photos over 1.5 MB become a smaller JPEG.
+Claude can add and change work and its planning from the Chat tab when asked (saved right away). Deleting and photos are only possible in the tab itself.
 
 ## Onkosten
 

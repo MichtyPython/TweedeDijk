@@ -25,6 +25,7 @@ const P = {
   chat: (id) => `vault/chats/${id}.bin`,
   chatFile: (id) => `vault/chat-files/${id}.bin`,
   construction: 'vault/construction.bin',
+  constructionFile: (id) => `vault/construction-files/${id}.bin`,
   expenses: 'vault/expenses.bin',
   expenseFile: (id) => `vault/expense-files/${id}.bin`,
 };
@@ -385,7 +386,7 @@ for (const b of $$('#tabs button')) {
   b.addEventListener('click', async () => {
     show(b.dataset.view);
     if (b.dataset.view === 'chat') { renderChat(true); loadChats(); loadChatContext().then(() => renderChat(), (e) => console.warn(e)); }
-    if (b.dataset.view === 'constructie') { renderBuilding(); loadBuilding(); }
+    if (b.dataset.view === 'constructie') { renderBuilding(); scrollToNow(false); loadBuilding(); }
     if (b.dataset.view === 'onkosten') loadExpenses();
     if (b.dataset.view === 'planning') renderPlanning();   // the calendar only loads once the tab is opened
     if (!canWrite()) return;
@@ -1613,7 +1614,7 @@ function personsDialog() {
 // notes and to-do's; with tools it searches and reads the documents themselves. The loop runs in this
 // browser with the stored Claude key. Stored encrypted:
 //   vault/chats/index.bin   { chats: [{ id, title, renamed, created, updated }] }
-//   vault/chats/<id>.bin    { messages: [{ id, role, text, t, files, docs, used, facts, todos, pdfs, stopped }] }
+//   vault/chats/<id>.bin    { messages: [{ id, role, text, t, files, docs, used, facts, todos, works, pdfs, stopped }] }
 //   vault/chats/context.bin { text, facts: [{ id, text, t, chat }] }: background, plus facts approved with "Onthouden"
 //   vault/chat-files/<id>   files uploaded in a chat
 //   vault/text/<id>.bin     { pages: [text] }, extracted once per document so searching is fast
@@ -1725,6 +1726,20 @@ const taskFields = {
 };
 const taskTitle = { type: 'string', description: 'Korte omschrijving van de taak' };
 const taskUnder = { type: 'string', description: 'id van de bestaande taak waar deze onder valt; leeg voor een hoofdtaak' };
+const workFields = {
+  status: { type: 'string', enum: ['Toekomst', 'Bezig', 'Afgerond'] },
+  van: { type: 'string', description: 'Begindatum als JJJJ-MM-DD; leeg als die niet bekend is' },
+  tot_en_met: { type: 'string', description: 'Einddatum als JJJJ-MM-DD; leeg als die niet bekend is' },
+  info: { type: 'string', description: 'Samenvattende info in eenvoudige Markdown: wat gebeurt er en waar moet je op letten. Geen prijzen of kosten. Bij wijzigen vervangt dit de hele bestaande info.' },
+  plek: { type: 'string', enum: ['vooraan', 'achteraan', 'na', 'tegelijk'], description: 'Plek in de volgorde. “na” maakt een eigen stap direct na de werkzaamheid in bij; “tegelijk” zet hem in dezelfde stap.' },
+  bij: { type: 'string', description: 'Bij plek na of tegelijk: id van de bestaande werkzaamheid (8 tekens), of de precieze titel van een eerdere uit hetzelfde verzoek' },
+};
+const visitFields = {
+  wie: { type: 'string', description: 'Aannemer, klusser of andere persoon' }, wat: { type: 'string', description: 'Wat die komt doen; geen prijzen' },
+  datum: { type: 'string', description: 'JJJJ-MM-DD' }, tot_en_met: { type: 'string', description: 'Laatste dag als JJJJ-MM-DD, alleen bij meerdere dagen' },
+  tijd: { type: 'string', description: 'Begintijd als UU:MM; leeg als die niet bekend is' },
+};
+const visitList = (description, extra = {}, required = ['datum']) => ({ type: 'array', description, items: { type: 'object', properties: { ...extra, ...visitFields }, required, additionalProperties: false } });
 const CHAT_TOOLS = [
   chatTool('zoek_in_documenten',
     'Doorzoekt de volledige tekst van alle documenten en van de bijlagen in deze chat op trefwoorden, en geeft de best passende ' +
@@ -1740,7 +1755,7 @@ const CHAT_TOOLS = [
     'Maximaal 4 pagina\'s per keer. Werkt ook voor afbeeldingen (pagina 1).',
     { document: docParam, paginas: { type: 'array', items: { type: 'integer' }, description: 'Paginanummers' } }, ['document', 'paginas']),
   chatTool('actuele_gegevens',
-    'Geeft de documentenlijst, notities en to-do-lijst zoals ze nu zijn. Gebruik dit als ze sinds het begin van het gesprek gewijzigd kunnen zijn.',
+    'Geeft de documentenlijst, notities, to-do-lijst en tijdlijn zoals ze nu zijn. Gebruik dit als ze sinds het begin van het gesprek gewijzigd kunnen zijn.',
     {}, []),
   chatTool('voeg_taken_toe',
     'Zet een of meer taken op de to-do-lijst. Ze worden direct opgeslagen, dus gebruik dit alleen als de gebruiker erom vraagt. ' +
@@ -1753,6 +1768,16 @@ const CHAT_TOOLS = [
     'Wijzigt of verplaatst een bestaande taak op de to-do-lijst, of vinkt die af. Afvinken geldt ook voor alle subtaken eronder. Wordt direct opgeslagen, dus gebruik dit alleen als de gebruiker erom vraagt. Geef alleen de velden mee die veranderen.',
     { taak: { type: 'string', description: 'id van de taak (8 tekens), zoals in de to-do-lijst' }, titel: { type: 'string' }, ...taskFields, onder: taskUnder,
       afgerond: { type: 'boolean', description: 'true om af te vinken, false om weer open te zetten' } }, ['taak']),
+  chatTool('voeg_werkzaamheden_toe',
+    'Zet een of meer werkzaamheden op de tijdlijn van het tabblad Constructie. Ze worden direct opgeslagen, dus gebruik dit alleen als de gebruiker erom vraagt. ' +
+    'Zonder plek komt de eerste achteraan en elke volgende als eigen stap na de vorige. Vul datums, status en planning alleen in als de gebruiker die noemt of ze duidelijk uit het gesprek of een document volgen.',
+    { werkzaamheden: { type: 'array', items: { type: 'object', properties: { titel: { type: 'string', description: 'Korte naam van de werkzaamheid' }, ...workFields,
+      planning: visitList('Wie wanneer komt om wat te doen') }, required: ['titel'], additionalProperties: false } } }, ['werkzaamheden']),
+  chatTool('wijzig_werkzaamheid',
+    'Wijzigt of verplaatst een werkzaamheid op de tijdlijn, of past de planning ervan aan. Wordt direct opgeslagen, dus gebruik dit alleen als de gebruiker erom vraagt. Geef alleen mee wat verandert.',
+    { werkzaamheid: { type: 'string', description: 'id van de werkzaamheid (8 tekens), zoals in de tijdlijn' }, titel: { type: 'string' }, ...workFields,
+      planning_toevoegen: visitList('Nieuwe planningsregels'),
+      planning_wijzigen: visitList('Bestaande planningsregels die veranderen', { regel: { type: 'string', description: 'id van de planningsregel (8 tekens)' } }, ['regel']) }, ['werkzaamheid']),
   chatTool('zoek_in_chats',
     'Doorzoekt eerdere chats van de groep op trefwoorden. Gebruik dit als de gebruiker naar een eerder gesprek verwijst of als iets waarschijnlijk al eens besproken is.',
     { zoekwoorden: { type: 'string', description: 'Een of meer trefwoorden, gescheiden door spaties' } }, ['zoekwoorden']),
@@ -1841,6 +1866,12 @@ async function freshChat(c) {
   return cached && (chatRuns.has(c.id) || c.unsaved || (cached.messages.at(-1)?.t || 0) >= c.updated) ? cached : loadChat(c.id);
 }
 
+function chatDay(s) {   // '' or a real date
+  s = String(s).trim();
+  const t = new Date(s + 'T00:00Z');
+  if (s && (!/^\d{4}-\d\d-\d\d$/.test(s) || isNaN(t) || t.toISOString().slice(0, 10) !== s)) throw new Error(`“${s}” is geen geldige datum (JJJJ-MM-DD)`);
+  return s;
+}
 // Checks what Claude filled in and turns it into the fields of a stored task.
 function taskValues(input) {
   const v = {};
@@ -1855,9 +1886,7 @@ function taskValues(input) {
     if (v.person === undefined) throw new Error(`“${name}” staat niet in de lijst Personen (${todo.persons.join(', ') || 'die is leeg'}). De gebruiker kan personen toevoegen op het tabblad To-do.`);
   }
   if (input.deadline !== undefined) {
-    v.deadline = String(input.deadline).trim();
-    const t = new Date(v.deadline + 'T00:00Z');
-    if (v.deadline && (!/^\d{4}-\d\d-\d\d$/.test(v.deadline) || isNaN(t) || t.toISOString().slice(0, 10) !== v.deadline)) throw new Error(`“${v.deadline}” is geen geldige datum (JJJJ-MM-DD)`);
+    v.deadline = chatDay(input.deadline);
   }
   if (input.belang !== undefined) {
     v.importance = Number(Object.keys(IMP).find((k) => IMP[k] === input.belang));
@@ -1910,12 +1939,120 @@ async function changeTask(input, run) {
   return `Opgeslagen: [${now.done ? 'x' : ' '}] ${taskLine(now)}`;
 }
 
+// ----- the timeline (Constructie) in the chat -----
+const findWork = (ref) => { ref = String(ref || '').trim(); return ref.length < 8 ? null : building.items.find((w) => w.id.startsWith(ref)) || null; };
+const visitLine = (v) => [v.date + (v.until ? ` t/m ${v.until}` : ''), v.time && `${v.time} uur`, v.who, v.what].filter(Boolean).join(' · ');
+function workText() {
+  if (buildingState !== 'ready') return '# Tijdlijn van de werkzaamheden\n\n(Kon niet geladen worden.)';
+  const lines = workSteps(building.items).flatMap((s, n) => [`Stap ${n + 1}${s.length > 1 ? ' (tegelijkertijd)' : ''}:`, ...s.flatMap((w) => [
+    `- (id ${shortId(w.id)}) ${w.title} · ${WORK_STATUS[w.status]}${w.start ? ` · van ${w.start}` : ''}${w.end ? ` · tot en met ${w.end}` : ''}${w.photos?.length ? ` · foto's: ${w.photos.length}` : ''}${w.info ? ` · info: ${w.info.replace(/\s+/g, ' ')}` : ''}`,
+    ...[...(w.visits || [])].sort(byVisit).map((v) => `  - planning (id ${shortId(v.id)}) ${visitLine(v).replace(/\s+/g, ' ')}`)])]);
+  return `# Tijdlijn van de werkzaamheden (tabblad Constructie; vandaag is ${isoDay(new Date())})\n\n` + (lines.join('\n') || 'Nog leeg.');
+}
+function workValues(input, old = {}) {
+  const v = {};
+  if (input.titel !== undefined) {
+    v.title = String(input.titel).trim();
+    if (!v.title) throw new Error('de titel ontbreekt');
+  }
+  if (input.status !== undefined) {
+    v.status = Object.keys(WORK_STATUS).find((k) => WORK_STATUS[k] === input.status);
+    if (!v.status) throw new Error('status moet Toekomst, Bezig of Afgerond zijn');
+  }
+  if (input.info !== undefined) v.info = String(input.info).trim();
+  if (input.van !== undefined) v.start = chatDay(input.van);
+  if (input.tot_en_met !== undefined) v.end = chatDay(input.tot_en_met);
+  const { start, end } = { ...old, ...v };
+  if (start && end && end < start) throw new Error('de einddatum ligt vóór de begindatum');
+  return v;
+}
+function visitValues(input, old) {
+  const v = {};
+  if (input.wie !== undefined) v.who = String(input.wie).trim();
+  if (input.wat !== undefined) v.what = String(input.wat).trim();
+  if (input.datum !== undefined) v.date = chatDay(input.datum);
+  if (input.tot_en_met !== undefined) v.until = chatDay(input.tot_en_met);
+  if (input.tijd !== undefined) {
+    v.time = String(input.tijd).trim();
+    if (v.time && !/^([01]\d|2[0-3]):[0-5]\d$/.test(v.time)) throw new Error(`“${v.time}” is geen geldige tijd (UU:MM)`);
+  }
+  const all = { who: '', what: '', date: '', until: '', time: '', ...old, ...v };
+  if (!all.date) throw new Error('een planningsregel heeft een datum nodig');
+  if (!all.who && !all.what) throw new Error('een planningsregel heeft wie of wat nodig');
+  if (all.until && all.until < all.date) throw new Error('de einddatum van een planningsregel ligt vóór de begindatum');
+  if (all.until === all.date) all.until = '';
+  return all;
+}
+const listOf = (x, name) => { if (x === undefined) return []; if (!Array.isArray(x)) throw new Error(`${name} moet een lijst zijn`); return x; };
+// `added`: jobs from the same request; those have no id yet that Claude knows, so they are found by title.
+function chatPlace(input, added = []) {
+  if (input.plek === undefined) { if (input.bij) throw new Error('geef bij “bij” ook plek: na of tegelijk'); return null; }
+  if (input.plek === 'vooraan') return 'first';
+  if (input.plek === 'achteraan') return 'last';
+  if (!['na', 'tegelijk'].includes(input.plek)) throw new Error('plek moet vooraan, achteraan, na of tegelijk zijn');
+  const ref = findWork(input.bij) || added.find((w) => plain(w.title) === plain(String(input.bij || '').trim()));
+  if (!ref) throw new Error(`geen werkzaamheid “${input.bij || ''}” om bij te plaatsen`);
+  return `${input.plek === 'na' ? 'after' : 'with'}:${ref.id}`;
+}
+function workLine(w) {
+  const steps = workSteps(building.items), at = steps.findIndex((s) => s.some((x) => x.id === w.id)), n = (w.visits || []).length;
+  return [w.title, `stap ${at + 1}`, WORK_STATUS[w.status], (w.start || w.end) && periodText(w), n > 0 && `${n}× ingepland`].filter(Boolean).join(' · ');
+}
+async function addWorks(input, run) {
+  const list = listOf(input.werkzaamheden, 'werkzaamheden');
+  if (!list.length) throw new Error('geef minstens één werkzaamheid');
+  await fetchBuilding();
+  const items = [], places = [];
+  for (const x of list) {
+    if (!x?.titel) throw new Error('de titel ontbreekt');
+    const w = { id: uid(), status: 'todo', start: '', end: '', info: '', ...workValues(x), photos: [], created: Date.now() + items.length,
+      visits: listOf(x.planning, 'planning').map((v) => ({ id: uid(), ...visitValues(v) })) };
+    // Also protects against adding everything twice when a failed answer is retried.
+    if ([...building.items, ...items].some((y) => plain(y.title) === plain(w.title))) throw new Error(`“${w.title}” staat al op de tijdlijn; er is niets toegevoegd. Wijzig de bestaande, of kies een andere titel als het echt iets anders is`);
+    places.push(chatPlace(x, items) || (items.length ? `after:${items.at(-1).id}` : 'last'));
+    items.push(w);
+  }
+  await updateBuilding((b) => items.forEach((w, n) => { b.items.push(structuredClone(w)); placeWork(b.items, w.id, places[n]); }));
+  run.works.push(...items.map((w) => ({ action: 'Toegevoegd', text: workLine(w) })));
+  return 'Toegevoegd en opgeslagen:\n' + items.map((w) => `- (id ${shortId(w.id)}) ${workLine(w)}`).join('\n') + '\n\n' + workText();
+}
+async function changeWorkFromChat(input, run) {
+  await fetchBuilding();
+  const w = findWork(input.werkzaamheid);
+  if (!w) throw new Error(`geen werkzaamheid met id “${input.werkzaamheid}”`);
+  const v = workValues(input, w), place = chatPlace(input);
+  if (place?.endsWith(`:${w.id}`)) throw new Error('een werkzaamheid kan niet bij zichzelf geplaatst worden');
+  const added = listOf(input.planning_toevoegen, 'planning_toevoegen').map((x) => ({ id: uid(), ...visitValues(x) }));
+  const changed = listOf(input.planning_wijzigen, 'planning_wijzigen').map((x) => {
+    const ref = String(x.regel || '').trim(), old = ref.length >= 8 && (w.visits || []).find((y) => y.id.startsWith(ref));
+    if (!old) throw new Error(`geen planningsregel met id “${ref}” bij deze werkzaamheid`);
+    return visitValues(x, old);
+  });
+  if (!Object.keys(v).length && !place && !added.length && !changed.length) throw new Error('geef minstens één ding om te wijzigen');
+  await updateBuilding((b) => {
+    const x = b.items.find((y) => y.id === w.id);
+    if (!x) return;
+    Object.assign(x, v);
+    x.visits = (x.visits || []).map((y) => ({ ...(changed.find((c) => c.id === y.id) || y) })).concat(structuredClone(added));
+    if (place) placeWork(b.items, x.id, place);
+  });
+  const now = building.items.find((x) => x.id === w.id);
+  if (!now) throw new Error('de werkzaamheid is intussen verwijderd');
+  run.works.push({ action: 'Gewijzigd', text: workLine(now) });
+  return `Opgeslagen: ${workLine(now)}\n\n${workText()}`;
+}
+
 async function runChatTool(name, input, run, chatId) {
   const status = (s) => { run.status = s; drawRun(chatId); };
   if (name === 'actuele_gegevens') {
     status('Haalt de actuele gegevens op…');
-    if (canWrite()) { manifest = await loadEnc(P.manifest, manifest); todo = await loadEnc(P.todo, todo); }
-    return docList() + '\n\n' + todoText();
+    if (canWrite()) { manifest = await loadEnc(P.manifest, manifest); todo = await loadEnc(P.todo, todo); await fetchBuilding(); }
+    return [docList(), todoText(), workText()].join('\n\n');
+  }
+  if (name === 'voeg_werkzaamheden_toe' || name === 'wijzig_werkzaamheid') {
+    if (!canWrite()) throw new Error('opslaan kan niet: er is geen GitHub-token ingesteld (zie Instellingen)');
+    status('Werkt de tijdlijn bij…');
+    return name === 'wijzig_werkzaamheid' ? changeWorkFromChat(input, run) : addWorks(input, run);
   }
   if (name === 'voeg_taken_toe' || name === 'wijzig_taak') {
     if (!canWrite()) throw new Error('opslaan kan niet: er is geen GitHub-token ingesteld (zie Instellingen)');
@@ -2216,7 +2353,7 @@ const pdfNote = (p) => `PDF “${p.title}”, eerder in deze chat door jou gemaa
 // ----- what Claude knows from the start -----
 const CHAT_SYSTEM = [
   'Je bent de assistent van TweedeDijk, een kleine Nederlandse werkgroep. Je kent hun project en documenten en beantwoordt vragen daarover.',
-  'Hieronder staan de achtergrond van het project, alle documenten met samenvatting en notities, en de to-do-lijst. ' +
+  'Hieronder staan de achtergrond van het project, alle documenten met samenvatting en notities, de to-do-lijst en de tijdlijn van de werkzaamheden. ' +
     'Samenvattingen zijn onvolledig: zoek of lees het document zelf zodra het antwoord afhangt van precieze bedragen, maten, data, voorwaarden of formuleringen.',
   'Antwoord in de taal van de vraag, meestal Nederlands: helder, zakelijk en zo kort als de vraag toelaat.',
   'Vermeld bij feiten uit een document de bron als Markdown-link met het document-id en het paginanummer, precies zo: [Titel, p. 3](#doc:1a2b3c4d:3). ' +
@@ -2228,6 +2365,9 @@ const CHAT_SYSTEM = [
     'Verwijs naar een chat met precies zo\'n link: [Titel van de chat](#chat:1a2b3c4d).',
   'Je kunt taken op de to-do-lijst zetten, wijzigen en afvinken, maar alleen als de gebruiker daarom vraagt; opper een taak anders alleen in je antwoord. ' +
     'Zeg pas dat het gelukt is als het hulpmiddel dat meldt, en noem geen taak-id\'s in je antwoord. Taken verwijderen kan alleen de gebruiker zelf, op het tabblad To-do.',
+  'De tijdlijn op het tabblad Constructie bevat de werkzaamheden in volgorde, met per werkzaamheid info en een planning van wie wanneer komt. Je kunt er werkzaamheden en planning aan toevoegen en die wijzigen, maar alleen als de gebruiker daarom vraagt. ' +
+    'Zet er nooit prijzen of kosten in. Zeg pas dat het gelukt is als het hulpmiddel dat meldt, en noem geen id\'s in je antwoord. Is de plek in de volgorde onduidelijk, kies dan een logische en zeg welke. ' +
+    'Verwijderen en foto\'s toevoegen of bekijken kan alleen de gebruiker zelf, op het tabblad Constructie.',
   'Vraagt de gebruiker om een PDF of Word-document, maak het dan met maak_pdf: het kaartje onder je antwoord biedt beide. Neem alleen feiten op die je hebt nagezocht of die de gebruiker geeft, en meld in je antwoord wat nog ontbreekt of gecontroleerd moet worden.',
   'Verder kun je niets wijzigen op de website en je kunt de Google Agenda op het tabblad Planning niet zien.',
 ].join('\n');
@@ -2256,8 +2396,8 @@ async function updateChatContext(mutate) {
 }
 
 async function buildChatSystem() {
-  const [, ...summaries] = await Promise.all([
-    loadChatContext(),
+  const [, , ...summaries] = await Promise.all([
+    loadChatContext(), fetchBuilding().catch((e) => console.warn('tijdlijn', e)),
     ...sortedDocs().map((d) => (d.ai ? getSummary(d).catch(() => null) : null)),
   ]);
   // With a very large library only the short summaries fit comfortably.
@@ -2266,7 +2406,7 @@ async function buildChatSystem() {
     (d.ai ? `${d.ai.uitleg}\n\n${(full && summaries[i]?.samenvatting) || d.ai.kort}` : '(Nog geen samenvatting; lees het document als het relevant kan zijn.)'));
   return [CHAT_SYSTEM, `# Achtergrond van het project\n\n${chatContext.text || '(Nog niet ingevuld.)'}`,
     '# Onthouden feiten\n\n' + (chatContext.facts.map((f) => `- [${shortId(f.id)}] ${f.text} (${fmtDate(f.t)}${f.chat ? `, uit chat ${shortId(f.chat)}` : ''})`).join('\n') || '(Nog geen.)'),
-    `# Documenten (${manifest.docs.length})`, ...docs, todoText()].join('\n\n');
+    `# Documenten (${manifest.docs.length})`, ...docs, todoText(), workText()].join('\n\n');
 }
 
 // A stored message as API content. Images go along the first time; later Claude can look them up again.
@@ -2284,7 +2424,7 @@ async function userContent(m, withImages) {
 async function answerChat(id) {
   if (chatRuns.has(id)) return;
   const chat = chatCache.get(id);
-  const run = { text: '', status: 'Denkt na…', abort: new AbortController(), used: new Set(), facts: [], todos: [], pdfs: [] };
+  const run = { text: '', status: 'Denkt na…', abort: new AbortController(), used: new Set(), facts: [], todos: [], works: [], pdfs: [] };
   chatRuns.set(id, run); chatErrors.delete(id);
   renderChat();
   const { signal } = run.abort;
@@ -2353,7 +2493,7 @@ async function answerChat(id) {
   }
   // A stopped answer keeps what was already written; a failed one can be retried.
   if (!failed && (run.text || run.pdfs.length || signal.aborted)) {
-    chat.messages.push({ id: uid(), role: 'assistant', text: run.text, t: Date.now(), used: [...run.used], ...(run.facts.length ? { facts: run.facts } : {}), ...(run.todos.length ? { todos: run.todos } : {}), ...(run.pdfs.length ? { pdfs: run.pdfs } : {}), ...(signal.aborted ? { stopped: true } : {}) });
+    chat.messages.push({ id: uid(), role: 'assistant', text: run.text, t: Date.now(), used: [...run.used], ...(run.facts.length ? { facts: run.facts } : {}), ...(run.todos.length ? { todos: run.todos } : {}), ...(run.works.length ? { works: run.works } : {}), ...(run.pdfs.length ? { pdfs: run.pdfs } : {}), ...(signal.aborted ? { stopped: true } : {}) });
   }
   if (failed) chatErrors.set(id, failed);
   chatRuns.delete(id);
@@ -2595,6 +2735,10 @@ function factCard(fact, chatId) {
     !stored && fact.oldText && el('p', { class: 'hint' }, `Vervangt: ${fact.oldText}`),
     !stored && el('div', { class: 'attach-row' }, save, el('button', { class: 'ghost small', 'data-write': true, onclick: () => factDialog(fact, chatId) }, 'Aanpassen')));
 }
+// What Claude changed on another tab, with a button to go there.
+const changesCard = (label, changes, view, button) => changes?.length > 0 && el('div', { class: 'fact' }, el('div', { class: 'field-label' }, label),
+  changes.map((t) => el('div', {}, `✓ ${t.action}: ${t.text}`)),
+  el('div', { class: 'attach-row' }, el('button', { class: 'ghost small', onclick: () => $(`[data-view=${view}]`).click() }, button)));
 function chatMessage(m) {
   const doc = (id) => findSource(id, currentChat);
   if (m.role === 'user') {
@@ -2606,9 +2750,8 @@ function chatMessage(m) {
   return el('div', { class: 'msg assistant' }, m.text && chatMarkdown(m.text),
     m.stopped && el('p', { class: 'hint' }, 'Gestopt.'),
     used.length > 0 && el('div', { class: 'attach-row' }, el('small', { class: 'muted' }, 'Gelezen:'), used.map((d) => sourceChip(d, '📄'))),
-    m.todos?.length > 0 && el('div', { class: 'fact' }, el('div', { class: 'field-label' }, 'To-do-lijst'),
-      m.todos.map((t) => el('div', {}, `✓ ${t.action}: ${t.text}`)),
-      el('div', { class: 'attach-row' }, el('button', { class: 'ghost small', onclick: () => $('[data-view=todo]').click() }, 'Bekijk to-do-lijst'))),
+    changesCard('To-do-lijst', m.todos, 'todo', 'Bekijk to-do-lijst'),
+    changesCard('Tijdlijn', m.works, 'constructie', 'Bekijk tijdlijn'),
     (m.pdfs || []).map(pdfCard),
     (m.facts || []).map((f) => factCard(f, currentChat)),
     m.text && el('div', { class: 'msg-actions' }, el('button', { class: 'linkish', onclick: () =>
@@ -2736,7 +2879,7 @@ chatMain.addEventListener('drop', (e) => { chatMain.classList.remove('drop'); if
 window.addEventListener('beforeunload', (e) => { if (chatRuns.size) e.preventDefault(); });
 
 // ---------- construction timeline (Constructie) ----------
-// Stored in vault/construction.bin: { items: [{ id, title, status, step, start, end, info, visits }] }.
+// Stored in vault/construction.bin: { items: [{ id, title, status, step, start, end, info, visits, photos }] }.
 // The order is `step`: jobs with the same step happen at the same time and stand below each other. Dates are
 // optional, because the order is usually known long before the dates are. `visits` is who comes when to do
 // what: [{ id, date, until, time, who, what }]. No costs here; those belong in Onkosten.
@@ -2745,31 +2888,33 @@ let building = { items: [] };
 let buildingState = 'loading';   // 'loading' | 'ready' | an error message
 let openWork = null;             // id of the unfolded tile
 
+async function fetchBuilding() {
+  const data = await loadEnc(P.construction, { items: [] });
+  if (!buildingSaves) building = data;   // otherwise the running save brings the latest version
+  buildingState = 'ready';
+}
 async function loadBuilding() {
   const first = buildingState !== 'ready';
-  try {
-    const data = await loadEnc(P.construction, { items: [] });
-    if (!buildingSaves) building = data;   // otherwise the running save brings the latest version
-    buildingState = 'ready';
-  } catch (e) { console.warn(e); if (first) buildingState = e.message; else toast('Tijdlijn verversen mislukt: ' + e.message, true); }
+  try { await fetchBuilding(); }
+  catch (e) { console.warn(e); if (first) buildingState = e.message; else toast('Tijdlijn verversen mislukt: ' + e.message, true); }
   renderBuilding();
   if (first) scrollToNow(false);
 }
 // Shown right away, stored one change at a time. Only the last save replaces what is on screen, so a
 // change that is still waiting doesn't disappear for a moment.
 let buildingChain = Promise.resolve(), buildingSaves = 0;
-function saveBuilding(mutate) {
+function updateBuilding(mutate) {
   mutate(building); buildingSaves++; renderBuilding();
-  buildingChain = buildingChain.then(async () => {
+  const saved = buildingChain.then(async () => {
     let data = null;
-    try { data = await updateEnc(P.construction, { items: [] }, mutate); }
-    catch (e) {
-      toast('Opslaan mislukt: ' + e.message, true);
-      try { data = await loadEnc(P.construction, { items: [] }); } catch {}
-    }
-    if (--buildingSaves === 0 && data) { building = data; renderBuilding(); }
+    try { data = await updateEnc(P.construction, { items: [] }, mutate); buildingState = 'ready'; }
+    catch (e) { try { data = await loadEnc(P.construction, { items: [] }); } catch {} throw e; }
+    finally { if (--buildingSaves === 0 && data) { building = data; renderBuilding(); } }
   });
+  buildingChain = saved.catch(() => {});
+  return saved;
 }
+const saveBuilding = (mutate) => updateBuilding(mutate).catch((e) => toast('Opslaan mislukt: ' + e.message, true));
 const changeWork = (id, change) => saveBuilding((b) => { const w = b.items.find((x) => x.id === id); if (w) change(w); });
 
 // ----- order -----
@@ -2883,13 +3028,10 @@ function workDetails(w, id) {
     el('section', {}, el('h4', { class: 'field-label' }, 'Planning'),
       visits.length ? el('ul', { class: 'visits' }, visits.map((v) => visitRow(w, v))) : el('p', { class: 'hint' }, 'Nog niemand ingepland.'),
       el('button', { class: 'ghost small', type: 'button', 'data-write': true, onclick: () => visitDialog(w.id) }, '+ Inplannen')),
+    workPhotos(w),
     el('div', { class: 'work-actions' },
       el('button', { class: 'ghost small', type: 'button', 'data-write': true, onclick: () => workDialog(w) }, 'Bewerken'),
-      el('button', { class: 'danger small', type: 'button', 'data-write': true, onclick: () => {
-        const n = visits.length;
-        if (!confirm(`“${w.title}” verwijderen${n ? `, met de planning (${n} ${n === 1 ? 'regel' : 'regels'})` : ''}?`)) return;
-        saveBuilding((b) => { b.items = b.items.filter((x) => x.id !== w.id); });
-      } }, 'Verwijderen')));
+      el('button', { class: 'danger small', type: 'button', 'data-write': true, onclick: () => deleteWork(w) }, 'Verwijderen')));
 }
 function visitRow(w, v) {
   const past = daysLeft(visitEnd(v)) < 0, now = !past && daysLeft(v.date) <= 0;
@@ -2913,6 +3055,98 @@ function scrollToNow(smooth = true) {
   box.scrollBy({ left: a.left - b.left - Math.max(0, (b.width - a.width) / 2), behavior: smooth ? 'smooth' : 'auto' });
 }
 
+// ----- photos -----
+// w.photos: [{ id, path, name, ext, mime, size, added }]; each file is stored encrypted in vault/construction-files/.
+const photoUrls = new Map();      // photo id -> promise of an object URL
+const photoUploads = new Map();   // job id -> how many photos are still being stored
+function photoUrl(p) {
+  if (!photoUrls.has(p.id)) {
+    const url = getFile(p).then((buf) => URL.createObjectURL(new Blob([buf], { type: p.mime })));
+    photoUrls.set(p.id, url);
+    url.catch(() => photoUrls.delete(p.id));   // try again the next time it is shown
+  }
+  return photoUrls.get(p.id);
+}
+function photoImage(p, box) {
+  box.append(el('span', { class: 'spinner' }));
+  photoUrl(p).then((src) => box.replaceChildren(el('img', { src, alt: p.name })),
+    (e) => { console.warn(e); box.replaceChildren(el('small', {}, 'Foto laden mislukt')); });
+  return box;
+}
+function workPhotos(w) {
+  const n = photoUploads.get(w.id) || 0, photos = w.photos || [];
+  const input = el('input', { type: 'file', accept: 'image/*', multiple: true, hidden: true, onchange: (e) => addWorkPhotos(w.id, [...e.target.files]) });
+  return el('section', {}, el('h4', { class: 'field-label' }, "Foto's"),
+    photos.length > 0 && el('div', { class: 'photos' }, photos.map((p) =>
+      photoImage(p, el('button', { class: 'photo', type: 'button', 'aria-label': `Foto ${p.name} groot bekijken`, onclick: () => photoDialog(w.id, p.id) })))),
+    n > 0 && el('p', { class: 'busy' }, el('span', { class: 'spinner' }), n === 1 ? '1 foto opslaan…' : `${n} foto's opslaan…`),
+    input, el('button', { class: 'ghost small', type: 'button', 'data-write': true, onclick: () => input.click() }, "+ Foto's"));
+}
+async function addWorkPhotos(workId, files) {
+  if (!files.length) return;
+  const problems = [];
+  const left = (n) => { photoUploads.set(workId, (photoUploads.get(workId) || 0) + n); renderBuilding(); };
+  left(files.length);
+  for (const f of files) {
+    try {
+      const { bytes, ...file } = await photoFile(f, new Uint8Array(await f.arrayBuffer()), f.name.replace(/\.[^.]+$/, '') || 'foto');
+      const id = uid(), p = { id, ...file, path: P.constructionFile(id), size: bytes.length, added: Date.now() };
+      await putBin(p.path, await encrypt(bytes));
+      fileCache.set(id, bytes.buffer);
+      let found = false;
+      await updateBuilding((b) => {
+        const w = b.items.find((x) => x.id === workId);
+        found = !!w;
+        if (w) (w.photos ||= []).push({ ...p });
+      });
+      if (!found) { await delBin(p.path); throw new Error('de werkzaamheid is intussen verwijderd'); }
+    } catch (e) { console.error(e); problems.push(`${f.name}: ${e.message}`); }
+    finally { left(-1); }
+  }
+  if (problems.length) toast(problems.join(' · '), true);
+  else toast(files.length === 1 ? 'Foto opgeslagen.' : `${files.length} foto's opgeslagen.`);
+}
+window.addEventListener('beforeunload', (e) => { if ([...photoUploads.values()].some((n) => n > 0)) e.preventDefault(); });
+async function deletePhotoFiles(photos) {
+  for (const p of photos) {
+    photoUrl(p).then(URL.revokeObjectURL, () => {}); photoUrls.delete(p.id); fileCache.delete(p.id);
+    await delBin(p.path);
+  }
+}
+function photoDialog(workId, photoId) {
+  const w = building.items.find((x) => x.id === workId), photos = w?.photos || [], at = photos.findIndex((p) => p.id === photoId);
+  if (at < 0) return;
+  const p = photos[at], go = (n) => photoDialog(workId, photos[(at + n + photos.length) % photos.length].id);
+  const download = el('a', { class: 'button ghost', download: p.name }, 'Downloaden');
+  photoUrl(p).then((url) => (download.href = url), () => {});
+  openModal({
+    title: `${w.title} · foto ${at + 1} van ${photos.length}`, wide: true,
+    body: photoImage(p, el('div', { class: 'photo-large' })),
+    actions: [
+      el('button', { class: 'danger', 'data-write': true, onclick: async () => {
+        if (!confirm('Deze foto verwijderen?')) return;
+        closeModal();
+        try {
+          await updateBuilding((b) => { const x = b.items.find((y) => y.id === workId); if (x) x.photos = (x.photos || []).filter((y) => y.id !== p.id); });
+          await deletePhotoFiles([p]);
+        } catch (e) { toast('Verwijderen mislukt: ' + e.message, true); }
+      } }, 'Verwijderen'), download,
+      photos.length > 1 && el('button', { class: 'ghost', 'aria-label': 'Vorige foto', onclick: () => go(-1) }, '←'),
+      photos.length > 1 && el('button', { class: 'ghost', 'aria-label': 'Volgende foto', onclick: () => go(1) }, '→'),
+    ].filter(Boolean),
+  });
+}
+async function deleteWork(w) {
+  const n = (w.visits || []).length, f = (w.photos || []).length;
+  const extra = [n && `de planning (${n} ${n === 1 ? 'regel' : 'regels'})`, f && (f === 1 ? '1 foto' : `${f} foto's`)].filter(Boolean).join(' en ');
+  if (!confirm(`“${w.title}” verwijderen${extra ? `, met ${extra}` : ''}?`)) return;
+  let photos = [];
+  try {
+    await updateBuilding((b) => { photos = b.items.find((x) => x.id === w.id)?.photos || []; b.items = b.items.filter((x) => x.id !== w.id); });
+    await deletePhotoFiles(photos);
+  } catch (e) { toast('Verwijderen mislukt: ' + e.message, true); }
+}
+
 // ----- dialogs -----
 function workDialog(w) {
   const title = el('input', { value: w?.title || '', maxlength: '120', placeholder: 'Bijv. Fundering storten' });
@@ -2931,7 +3165,7 @@ function workDialog(w) {
       Object.assign(x, v);
       if (place.value !== before) placeWork(b.items, w.id, place.value);
     });
-    const item = { id: uid(), ...v, visits: [], created: Date.now() };
+    const item = { id: uid(), ...v, visits: [], photos: [], created: Date.now() };
     openWork = item.id;
     saveBuilding((b) => { b.items.push(structuredClone(item)); placeWork(b.items, item.id, place.value); });
     $(`[data-work="${item.id}"]`)?.closest('.work-step').scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
@@ -3150,17 +3384,20 @@ async function expenseFile(f) {
     if (bytes.length > 90e6) throw new Error('te groot (max 90 MB)');
     return { id, bytes, name: `${base}.pdf`, ext: 'pdf', mime: 'application/pdf' };
   }
+  return { id, ...await photoFile(f, bytes, base, 'gebruik een pdf of een foto als jpg of png') };
+}
+async function photoFile(f, bytes, base, hint = 'gebruik een foto als jpg of png') {
   let bmp;
   try { bmp = await createImageBitmap(f); }
-  catch { throw new Error('dit bestand kan niet gelezen worden; gebruik een pdf of een foto als jpg of png'); }
+  catch { throw new Error(`dit bestand kan niet gelezen worden; ${hint}`); }
   const plain = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' }[f.type];
   const s = Math.min(1, EXPENSE_EDGE / Math.max(bmp.width, bmp.height));
-  if (plain && bytes.length < 1.5e6) { bmp.close(); return { id, bytes, name: `${base}.${plain}`, ext: plain, mime: f.type }; }
+  if (plain && bytes.length < 1.5e6) { bmp.close(); return { bytes, name: `${base}.${plain}`, ext: plain, mime: f.type }; }
   const [c, ctx] = whiteCanvas(bmp.width * s, bmp.height * s);
   ctx.drawImage(bmp, 0, 0, c.width, c.height); bmp.close();
   const jpg = await new Promise((r) => c.toBlob(r, 'image/jpeg', 0.85));
   if (!jpg) throw new Error('de foto kon niet verwerkt worden');
-  return { id, bytes: new Uint8Array(await jpg.arrayBuffer()), name: `${base}.jpg`, ext: 'jpg', mime: 'image/jpeg' };
+  return { bytes: new Uint8Array(await jpg.arrayBuffer()), name: `${base}.jpg`, ext: 'jpg', mime: 'image/jpeg' };
 }
 async function addExpenseFiles(files) {
   if (!files.length) return;

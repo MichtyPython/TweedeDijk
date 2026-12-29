@@ -690,3 +690,8 @@ button.in-cal { color: var(--ok); border-color: rgba(74, 222, 128, .35); }
   .visit-what { grid-column: 1; }
   .visits .icon-btn { grid-column: 2; grid-row: 1; }
 }
+.photos { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: .5rem; margin-bottom: .7rem; }
+.photo { padding: 0; aspect-ratio: 1; overflow: hidden; background: var(--inset); border: 1px solid var(--border); border-radius: var(--radius-sm); box-shadow: none; color: var(--muted); white-space: normal; }
+.photo img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.photo-large { display: grid; place-items: center; min-height: 200px; }
+.photo-large img { max-width: 100%; max-height: calc(100vh - 230px); display: block; border-radius: var(--radius-sm); }
