@@ -24,6 +24,7 @@ const P = {
   chatContext: 'vault/chats/context.bin',
   chat: (id) => `vault/chats/${id}.bin`,
   chatFile: (id) => `vault/chat-files/${id}.bin`,
+  construction: 'vault/construction.bin',
   expenses: 'vault/expenses.bin',
   expenseFile: (id) => `vault/expense-files/${id}.bin`,
 };
@@ -384,6 +385,7 @@ for (const b of $$('#tabs button')) {
   b.addEventListener('click', async () => {
     show(b.dataset.view);
     if (b.dataset.view === 'chat') { renderChat(true); loadChats(); loadChatContext().then(() => renderChat(), (e) => console.warn(e)); }
+    if (b.dataset.view === 'constructie') { renderBuilding(); loadBuilding(); }
     if (b.dataset.view === 'onkosten') loadExpenses();
     if (b.dataset.view === 'planning') renderPlanning();   // the calendar only loads once the tab is opened
     if (!canWrite()) return;
@@ -797,7 +799,7 @@ let viewerToken = 0;
 let viewerFrom = { view: 'docs', scroll: 0 };   // where the back button goes
 async function openDoc(d, page = 0) {
   closeModal();
-  if (currentView !== 'viewer') viewerFrom = { view: ['chat', 'todo'].includes(currentView) ? currentView : 'docs', scroll: $('#chat-thread').scrollTop };
+  if (currentView !== 'viewer') viewerFrom = { view: ['chat', 'todo', 'constructie'].includes(currentView) ? currentView : 'docs', scroll: $('#chat-thread').scrollTop };
   const token = ++viewerToken;
   show('viewer');
   $('#viewer-title').textContent = d.title;
@@ -1460,6 +1462,7 @@ function todoItem(i, kids, below, context) {
     cb,
     el('div', {}, el('div', { class: 't-title' }, i.title), el('div', { class: 't-meta' }, meta)),
     el('div', { class: 'actions' },
+      i.done && el('button', { class: 'ghost small', 'data-write': true, title: 'Terugzetten naar niet afgerond', onclick: () => saveTodo((t) => setTaskDone(t.items, i.id, false)) }, '↩ Terugzetten'),
       el('button', { class: 'ghost small' + (i.info ? ' has-info' : ''), title: i.info ? 'Uitleg bij deze taak' : 'Nog geen uitleg', onclick: () => infoDialog(i.id) }, 'ⓘ Info'),
       el('button', { class: 'ghost small' + (i.agenda ? ' in-cal' : ''), onclick: () => addToCalendar(i),
         title: i.agenda ? `Op ${fmtDateTime(i.agenda)} naar Google Agenda gestuurd. Klik om nog eens toe te voegen.` : 'Toevoegen aan Google Agenda' },
@@ -2731,6 +2734,261 @@ chatMain.addEventListener('dragover', (e) => { if (e.dataTransfer.types.includes
 chatMain.addEventListener('dragleave', (e) => { if (!chatMain.contains(e.relatedTarget)) chatMain.classList.remove('drop'); });
 chatMain.addEventListener('drop', (e) => { chatMain.classList.remove('drop'); if (e.dataTransfer.files.length) { e.preventDefault(); addChatFiles([...e.dataTransfer.files]); } });
 window.addEventListener('beforeunload', (e) => { if (chatRuns.size) e.preventDefault(); });
+
+// ---------- construction timeline (Constructie) ----------
+// Stored in vault/construction.bin: { items: [{ id, title, status, step, start, end, info, visits }] }.
+// The order is `step`: jobs with the same step happen at the same time and stand below each other. Dates are
+// optional, because the order is usually known long before the dates are. `visits` is who comes when to do
+// what: [{ id, date, until, time, who, what }]. No costs here; those belong in Onkosten.
+const WORK_STATUS = { todo: 'Toekomst', busy: 'Bezig', done: 'Afgerond' };
+let building = { items: [] };
+let buildingState = 'loading';   // 'loading' | 'ready' | an error message
+let openWork = null;             // id of the unfolded tile
+
+async function loadBuilding() {
+  const first = buildingState !== 'ready';
+  try {
+    const data = await loadEnc(P.construction, { items: [] });
+    if (!buildingSaves) building = data;   // otherwise the running save brings the latest version
+    buildingState = 'ready';
+  } catch (e) { console.warn(e); if (first) buildingState = e.message; else toast('Tijdlijn verversen mislukt: ' + e.message, true); }
+  renderBuilding();
+  if (first) scrollToNow(false);
+}
+// Shown right away, stored one change at a time. Only the last save replaces what is on screen, so a
+// change that is still waiting doesn't disappear for a moment.
+let buildingChain = Promise.resolve(), buildingSaves = 0;
+function saveBuilding(mutate) {
+  mutate(building); buildingSaves++; renderBuilding();
+  buildingChain = buildingChain.then(async () => {
+    let data = null;
+    try { data = await updateEnc(P.construction, { items: [] }, mutate); }
+    catch (e) {
+      toast('Opslaan mislukt: ' + e.message, true);
+      try { data = await loadEnc(P.construction, { items: [] }); } catch {}
+    }
+    if (--buildingSaves === 0 && data) { building = data; renderBuilding(); }
+  });
+}
+const changeWork = (id, change) => saveBuilding((b) => { const w = b.items.find((x) => x.id === id); if (w) change(w); });
+
+// ----- order -----
+function workSteps(items) {   // [[jobs at the same time], ...] in order
+  const steps = new Map();
+  for (const w of items) { const n = w.step ?? 0; if (!steps.has(n)) steps.set(n, []); steps.get(n).push(w); }
+  return [...steps].sort((a, b) => a[0] - b[0]).map(([, list]) => list);
+}
+// `place` is 'first', 'after:<id>' (a step of its own) or 'with:<id>' (at the same time).
+function placeWork(items, id, place) {
+  const w = items.find((x) => x.id === id);
+  if (!w) return;
+  const steps = workSteps(items.filter((x) => x !== w)), [how, ref] = place.split(':');
+  const at = steps.findIndex((s) => s.some((x) => x.id === ref));
+  if (how === 'first') steps.unshift([w]);
+  else if (at < 0) steps.push([w]);   // that job was deleted in the meantime
+  else if (how === 'with') steps[at].push(w);
+  else steps.splice(at + 1, 0, [w]);
+  steps.forEach((s, n) => s.forEach((x) => (x.step = n)));
+}
+function currentPlace(w) {
+  const steps = workSteps(building.items), at = steps.findIndex((s) => s.includes(w));
+  const other = steps[at].find((x) => x !== w);
+  return other ? `with:${other.id}` : at > 0 ? `after:${steps[at - 1][0].id}` : 'first';
+}
+function placeSelect(w) {
+  const steps = workSteps(building.items.filter((x) => x !== w));
+  const chosen = w ? currentPlace(w) : steps.length ? `after:${steps.at(-1)[0].id}` : 'first';
+  const option = (value, label) => el('option', { value, selected: value === chosen }, label);
+  const names = (s) => s.map((x) => `“${x.title}”`).join(' + ');
+  // The current place may refer to another job of the same step, so use that one as the reference.
+  const ref = (how, s) => { const x = s.find((y) => `${how}:${y.id}` === chosen) || s[0]; return `${how}:${x.id}`; };
+  return el('select', {}, option('first', 'Helemaal vooraan'),
+    steps.length > 0 && el('optgroup', { label: 'Na elkaar' }, steps.map((s) => option(ref('after', s), `Na ${names(s)}`))),
+    steps.length > 0 && el('optgroup', { label: 'Tegelijkertijd' }, steps.map((s) => option(ref('with', s), `Tegelijk met ${names(s)}`))));
+}
+
+// ----- dates -----
+function shortDay(s, weekday = false) {
+  const d = new Date(s + 'T00:00');
+  return d.toLocaleDateString('nl-NL', { ...(weekday && { weekday: 'short' }), day: 'numeric', month: 'short',
+    ...(d.getFullYear() !== today().getFullYear() && { year: 'numeric' }) });
+}
+const byVisit = (a, b) => a.date.localeCompare(b.date) || (a.time || '').localeCompare(b.time || '');
+const visitEnd = (v) => v.until || v.date;
+function workPeriod(w) {   // the dates of the job itself, or else those of its visits
+  if (w.start || w.end) return { start: w.start, end: w.end };
+  const visits = [...(w.visits || [])].sort(byVisit);
+  return visits.length ? { start: visits[0].date, end: visits.map(visitEnd).sort().at(-1) } : {};
+}
+const periodText = ({ start, end }) => !start && !end ? 'Nog geen datum' : !end ? `Vanaf ${shortDay(start)}` : !start ? `Tot en met ${shortDay(end)}`
+  : start === end ? shortDay(start) : `${shortDay(start)} – ${shortDay(end)}`;
+function workLate(w) {
+  const { start, end } = workPeriod(w);
+  if (w.status !== 'done' && end && daysLeft(end) < 0) return 'Einddatum voorbij';
+  return w.status === 'todo' && start && daysLeft(start) < 0 ? 'Startdatum voorbij' : '';
+}
+
+// ----- drawing -----
+function renderBuilding() {
+  const items = building.items, steps = workSteps(items), scroller = $('#work-scroll'), left = scroller.scrollLeft;
+  const empty = $('#work-empty');
+  empty.hidden = items.length > 0;
+  empty.textContent = buildingState === 'loading' ? 'Laden…' : buildingState !== 'ready' ? `De tijdlijn kon niet geladen worden: ${buildingState}`
+    : 'Nog geen werkzaamheden. Voeg de eerste toe met “+ Werkzaamheid”.';
+  scroller.hidden = $('#work-nav').hidden = !items.length;
+
+  // "Now" is every step that is being worked on. Between two jobs it is the gap before the first unfinished step.
+  const finished = (s) => s.every((w) => w.status === 'done');
+  const active = (s) => s.some((w) => w.status === 'busy') || (!finished(s) && s.some((w) => w.status === 'done'));
+  const gap = steps.some(active) ? -1 : steps.findIndex((s) => !finished(s));
+  const marker = () => el('li', { class: 'work-gap work-now' }, el('span', { class: 'now-pill' }, 'Nu'));
+  const columns = steps.flatMap((s, n) => {
+    const now = active(s);
+    return [n === gap && marker(), el('li', { class: `work-step${now ? ' work-now' : finished(s) ? ' finished' : ''}`, 'aria-current': now && 'step' },
+      el('div', { class: 'work-head' }, now ? el('span', { class: 'now-pill' }, 'Nu') : `Stap ${n + 1}`),
+      el('div', { class: 'work-dot' }), s.map(workTile))];
+  });
+  if (steps.length && steps.every(finished)) columns.push(marker());
+  $('#work-line').replaceChildren(...columns.filter(Boolean));
+  scroller.scrollLeft = left;
+
+  const busy = items.filter((w) => w.status === 'busy'), next = gap >= 0 ? steps[gap] : [];
+  const names = (list) => list.map((w) => w.title).join(', ');
+  $('#work-now-text').replaceChildren(...(!items.length ? [] : [
+    el('strong', {}, busy.length ? `Nu bezig: ${names(busy)}` : next.length ? `Nu niets bezig. Hierna: ${names(next)}` : steps.every(finished) ? 'Alles is afgerond' : 'Nu niets bezig'),
+    el('small', {}, `${items.filter((w) => w.status === 'done').length} van ${items.length} afgerond`)]));
+  updateWriteState($('#view-constructie'));
+}
+function workTile(w) {
+  const open = openWork === w.id, late = workLate(w), body = `work-body-${w.id}`;
+  const next = w.status !== 'done' && [...(w.visits || [])].sort(byVisit).find((v) => daysLeft(visitEnd(v)) >= 0);
+  return el('article', { class: `work-tile is-${w.status}${open ? ' open' : ''}`, 'data-work': w.id },
+    el('button', { class: 'work-toggle', type: 'button', 'aria-expanded': String(open), 'aria-controls': open && body, onclick: () => toggleWork(w.id) },
+      el('span', { class: `badge work-${w.status}` }, (w.status === 'done' ? '✓ ' : '') + WORK_STATUS[w.status]),
+      el('span', { class: 'work-fold', 'aria-hidden': 'true' }, open ? '▴' : '▾'),
+      el('span', { class: 'work-title' }, w.title),
+      el('span', { class: 'work-meta' }, periodText(workPeriod(w))),
+      late && el('span', { class: 'work-meta late' }, late),
+      next && !open && el('span', { class: 'work-meta' }, `${daysLeft(next.date) <= 0 ? 'Vandaag' : shortDay(next.date, true)}: ${next.who || next.what}`)),
+    open && workDetails(w, body));
+}
+function workDetails(w, id) {
+  const visits = [...(w.visits || [])].sort(byVisit);
+  return el('div', { class: 'work-body', id },
+    el('div', { class: 'segmented', role: 'group', 'aria-label': 'Status' }, Object.entries(WORK_STATUS).map(([s, label]) =>
+      el('button', { type: 'button', 'data-write': true, class: s === w.status ? 'active' : '', 'aria-pressed': String(s === w.status),
+        onclick: () => { if (s !== w.status) changeWork(w.id, (x) => { x.status = s; }); } }, label))),
+    el('section', {}, el('h4', { class: 'field-label' }, 'Samenvattende info'),
+      w.info ? chatMarkdown(w.info) : el('p', { class: 'hint' }, 'Nog geen info. Voeg die toe met “Bewerken”.')),
+    el('section', {}, el('h4', { class: 'field-label' }, 'Planning'),
+      visits.length ? el('ul', { class: 'visits' }, visits.map((v) => visitRow(w, v))) : el('p', { class: 'hint' }, 'Nog niemand ingepland.'),
+      el('button', { class: 'ghost small', type: 'button', 'data-write': true, onclick: () => visitDialog(w.id) }, '+ Inplannen')),
+    el('div', { class: 'work-actions' },
+      el('button', { class: 'ghost small', type: 'button', 'data-write': true, onclick: () => workDialog(w) }, 'Bewerken'),
+      el('button', { class: 'danger small', type: 'button', 'data-write': true, onclick: () => {
+        const n = visits.length;
+        if (!confirm(`“${w.title}” verwijderen${n ? `, met de planning (${n} ${n === 1 ? 'regel' : 'regels'})` : ''}?`)) return;
+        saveBuilding((b) => { b.items = b.items.filter((x) => x.id !== w.id); });
+      } }, 'Verwijderen')));
+}
+function visitRow(w, v) {
+  const past = daysLeft(visitEnd(v)) < 0, now = !past && daysLeft(v.date) <= 0;
+  return el('li', { class: past ? 'past' : now ? 'today' : '' },
+    el('div', { class: 'visit-when' }, now && el('b', {}, 'Vandaag'),
+      el('span', {}, shortDay(v.date, true) + (v.until ? ` – ${shortDay(v.until, true)}` : '')), v.time && el('span', {}, `${v.time} uur`)),
+    el('div', { class: 'visit-what' }, v.who && el('b', {}, v.who), v.what && el('span', {}, v.what)),
+    el('button', { class: 'icon-btn', type: 'button', 'data-write': true, 'aria-label': `Planning van ${v.who || v.what} bewerken`, title: 'Bewerken', onclick: () => visitDialog(w.id, v) }, '✎'));
+}
+function toggleWork(id) {
+  openWork = openWork === id ? null : id;
+  renderBuilding();
+  const tile = $(`[data-work="${id}"]`);
+  if (tile) $('.work-toggle', tile).focus({ preventScroll: true });
+  if (openWork) tile?.closest('.work-step').scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
+}
+function scrollToNow(smooth = true) {
+  const box = $('#work-scroll'), now = $('.work-now', box);
+  if (!now) return;
+  const a = now.getBoundingClientRect(), b = box.getBoundingClientRect();
+  box.scrollBy({ left: a.left - b.left - Math.max(0, (b.width - a.width) / 2), behavior: smooth ? 'smooth' : 'auto' });
+}
+
+// ----- dialogs -----
+function workDialog(w) {
+  const title = el('input', { value: w?.title || '', maxlength: '120', placeholder: 'Bijv. Fundering storten' });
+  const place = placeSelect(w), before = place.value;
+  const status = el('select', {}, Object.entries(WORK_STATUS).map(([v, t]) => el('option', { value: v, selected: v === (w?.status || 'todo') }, t)));
+  const start = el('input', { type: 'date', value: w?.start || '' }), end = el('input', { type: 'date', value: w?.end || '' });
+  const info = el('textarea', { rows: '6', value: w?.info || '', placeholder: 'Wat gebeurt er, waar moet je op letten, wat moet er klaar zijn?' });
+  const save = () => {
+    const v = { title: title.value.trim(), status: status.value, start: start.value, end: end.value, info: info.value.trim() };
+    if (!v.title) { title.focus(); return toast('Geef de werkzaamheid een naam.', true); }
+    if (v.start && v.end && v.end < v.start) return toast('De einddatum ligt vóór de begindatum.', true);
+    closeModal();
+    if (w) return saveBuilding((b) => {
+      const x = b.items.find((y) => y.id === w.id);
+      if (!x) return;
+      Object.assign(x, v);
+      if (place.value !== before) placeWork(b.items, w.id, place.value);
+    });
+    const item = { id: uid(), ...v, visits: [], created: Date.now() };
+    openWork = item.id;
+    saveBuilding((b) => { b.items.push(structuredClone(item)); placeWork(b.items, item.id, place.value); });
+    $(`[data-work="${item.id}"]`)?.closest('.work-step').scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
+  };
+  title.addEventListener('keydown', (e) => { if (e.key === 'Enter' && canWrite()) { e.preventDefault(); save(); } });
+  openModal({
+    title: w ? 'Werkzaamheid bewerken' : 'Nieuwe werkzaamheid',
+    body: [el('label', {}, 'Werkzaamheid', title), el('label', {}, 'Plek in de volgorde', place), el('label', {}, 'Status', status),
+      el('div', { class: 'form-row' }, el('label', {}, 'Van (optioneel)', start), el('label', {}, 'Tot en met (optioneel)', end)),
+      el('label', {}, 'Samenvattende info', info)],
+    actions: [el('button', { class: 'ghost', onclick: closeModal }, 'Annuleren'),
+      el('button', { 'data-write': true, onclick: save }, w ? 'Opslaan' : 'Toevoegen')],
+  });
+  title.focus();
+}
+function visitDialog(workId, v) {
+  const w = building.items.find((x) => x.id === workId);
+  if (!w) return;
+  const known = [...new Set([...todo.persons, ...building.items.flatMap((x) => (x.visits || []).map((y) => y.who))].filter(Boolean))];
+  const who = el('input', { value: v?.who || '', maxlength: '120', list: 'visit-people', placeholder: 'Bijv. loodgieter, of een naam' });
+  const what = el('textarea', { rows: '3', value: v?.what || '', placeholder: 'Bijv. leidingen leggen op de begane grond' });
+  const date = el('input', { type: 'date', value: v?.date || '' }), until = el('input', { type: 'date', value: v?.until || '' });
+  const time = el('input', { type: 'time', value: v?.time || '' });
+  const save = () => {
+    const n = { who: who.value.trim(), what: what.value.trim(), date: date.value, until: until.value === date.value ? '' : until.value, time: time.value };
+    if (!n.who && !n.what) { who.focus(); return toast('Vul in wie er komt of wat er gebeurt.', true); }
+    if (!n.date) { date.focus(); return toast('Kies een datum.', true); }
+    if (n.until && n.until < n.date) return toast('De einddatum ligt vóór de begindatum.', true);
+    closeModal();
+    const id = v?.id || uid();
+    changeWork(workId, (x) => {
+      x.visits ||= [];
+      const old = x.visits.find((y) => y.id === id);
+      if (old) Object.assign(old, n); else if (!v) x.visits.push({ id, ...n });
+    });
+  };
+  openModal({
+    title: v ? 'Planning bewerken' : `Inplannen: ${w.title}`,
+    body: [el('label', {}, 'Wie komt er', who), el('datalist', { id: 'visit-people' }, known.map((p) => el('option', { value: p }))),
+      el('label', {}, 'Wat gaat die doen', what),
+      el('div', { class: 'form-row' }, el('label', {}, 'Datum', date), el('label', {}, 'Tot en met (optioneel)', until)),
+      el('label', {}, 'Begintijd (optioneel)', time)],
+    actions: [
+      v && el('button', { class: 'danger', 'data-write': true, onclick: () => {
+        if (!confirm('Deze regel uit de planning verwijderen?')) return;
+        closeModal();
+        changeWork(workId, (x) => { x.visits = (x.visits || []).filter((y) => y.id !== v.id); });
+      } }, 'Verwijderen'),
+      el('button', { class: 'ghost', onclick: closeModal }, 'Annuleren'),
+      el('button', { 'data-write': true, onclick: save }, v ? 'Opslaan' : 'Inplannen')],
+  });
+  who.focus();
+}
+$('#work-add').addEventListener('click', () => workDialog());
+$('#work-to-now').addEventListener('click', () => scrollToNow());
+for (const b of $$('[data-work-scroll]')) b.addEventListener('click', () =>
+  $('#work-scroll').scrollBy({ left: Number(b.dataset.workScroll) * $('#work-scroll').clientWidth * 0.8, behavior: 'smooth' }));
 
 // ---------- expenses (Onkosten) ----------
 // Receipts and invoices of the renovation. The list is vault/expenses.bin: { last, items: [...] }, where
