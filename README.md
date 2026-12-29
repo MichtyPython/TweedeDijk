@@ -37,8 +37,9 @@ Use **+ PDF toevoegen** on the site. For bulk imports from this PC:
 Claude gets the project background (button in the Chat tab), all summaries, notes and to-do's, and
 can search and read every document page by page. It can also search earlier
 chats, and it proposes facts worth keeping: those are only stored (in the project background) after
-someone clicks **Onthouden**. When asked, it adds, edits, moves or ticks off to-do's and subtasks (saved right away);
-deleting them is only possible in the To-do tab. It uses the same Claude API key. Chats, files
+someone clicks **Onthouden**. When asked, it adds, edits, moves or ticks off to-do's and subtasks (saved right away),
+including the explanation behind a task's **Info** button; deleting them is only possible in the To-do tab. It can also write a new PDF (report, overview,
+letter, checklist): the browser makes the file, and it is only added to Documenten when someone clicks **Opslaan bij Documenten**. It uses the same Claude API key. Chats, files
 uploaded in a chat, and the extracted document text (`vault/text/`) are stored encrypted. The login
 is shared, so everybody who can log in sees all chats.
 

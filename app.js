@@ -794,7 +794,7 @@ let viewerToken = 0;
 let viewerFrom = { view: 'docs', scroll: 0 };   // where the back button goes
 async function openDoc(d, page = 0) {
   closeModal();
-  if (currentView !== 'viewer') viewerFrom = { view: currentView === 'chat' ? 'chat' : 'docs', scroll: $('#chat-thread').scrollTop };
+  if (currentView !== 'viewer') viewerFrom = { view: ['chat', 'todo'].includes(currentView) ? currentView : 'docs', scroll: $('#chat-thread').scrollTop };
   const token = ++viewerToken;
   show('viewer');
   $('#viewer-title').textContent = d.title;
@@ -1457,6 +1457,7 @@ function todoItem(i, kids, below, context) {
     cb,
     el('div', {}, el('div', { class: 't-title' }, i.title), el('div', { class: 't-meta' }, meta)),
     el('div', { class: 'actions' },
+      el('button', { class: 'ghost small' + (i.info ? ' has-info' : ''), title: i.info ? 'Uitleg bij deze taak' : 'Nog geen uitleg', onclick: () => infoDialog(i.id) }, 'ⓘ Info'),
       el('button', { class: 'ghost small' + (i.agenda ? ' in-cal' : ''), onclick: () => addToCalendar(i),
         title: i.agenda ? `Op ${fmtDateTime(i.agenda)} naar Google Agenda gestuurd. Klik om nog eens toe te voegen.` : 'Toevoegen aan Google Agenda' },
         i.agenda ? '📅 ✓ Agenda' : '📅 Agenda'),
@@ -1526,6 +1527,48 @@ function taskDialog(i, parentId = '') {
   title.focus();
 }
 
+// The explanation of a task (`info`, Markdown). Without one, or with `edit`, it opens as a text field.
+function infoDialog(id, edit = false) {
+  const i = todo.items.find((x) => x.id === id);
+  if (!i) return toast('Deze taak bestaat niet meer.', true);
+  const above = taskParent(todo.items, i), under = above && el('p', { class: 'hint' }, `Onderdeel van: ${above.title}`);
+  const close = el('button', { class: 'ghost', onclick: closeModal }, 'Sluiten');
+  if (!edit && (i.info || !canWrite())) {
+    return openModal({ title: i.title, body: [under, i.info ? chatMarkdown(i.info) : el('p', { class: 'muted' }, 'Nog geen uitleg.')],
+      actions: [close, el('button', { 'data-write': true, onclick: () => infoDialog(id, true) }, 'Bewerken')] });
+  }
+  const text = el('textarea', { rows: '9', 'aria-label': 'Uitleg', placeholder: 'Wat houdt deze taak in? Waar moet je op letten?' });
+  text.value = i.info || '';
+  const save = el('button', { 'data-write': true, onclick: () => {
+    const info = text.value.trim();
+    closeModal();
+    saveTodo((t) => { const x = t.items.find((y) => y.id === id); if (x) x.info = info; });   // touches nothing else
+  } }, 'Opslaan');
+  const ask = el('button', { class: 'ghost small', type: 'button', onclick: async () => {
+    if (!secrets.anthropicKey) return toast('Stel eerst een Claude API-sleutel in (Instellingen).', true);
+    ask.disabled = save.disabled = text.readOnly = true; ask.textContent = 'Claude schrijft…';
+    try { text.value = await explainTask(i, text.value.trim()); }
+    catch (e) { console.error(e); toast('Mislukt: ' + claudeError(e), true); }
+    ask.disabled = text.readOnly = false; save.disabled = !canWrite(); ask.textContent = '✨ Laat Claude uitleg schrijven';
+  } }, '✨ Laat Claude uitleg schrijven');
+  openModal({ title: i.title, body: [under, text, el('div', {}, ask),
+    el('p', { class: 'hint' }, 'Claude gebruikt wat hij van het project weet. Lees het na; er wordt pas iets bewaard als je op Opslaan klikt.')], actions: [close, save] });
+  text.focus();
+}
+async function explainTask(i, draft) {
+  const [client, system] = await Promise.all([claudeClient(), buildChatSystem()]);
+  const msg = await client.beta.messages.stream({
+    ...CLAUDE_DEFAULTS, max_tokens: 16000, output_config: { effort: 'medium' },
+    system: [{ type: 'text', text: system, cache_control: { type: 'ephemeral' } }],
+    messages: [{ role: 'user', content: `Schrijf een korte uitleg bij taak (id ${shortId(i.id)}) “${i.title}” van de to-do-lijst: wat de taak inhoudt, waarom die nodig is en waar je op moet letten. ` +
+      'Hooguit ongeveer 150 woorden, in het Nederlands, in eenvoudige Markdown zonder titel. Gebruik wat in de achtergrond en documenten staat en verwijs daarnaar met documentlinks. ' +
+      'Verzin geen projectgegevens. Je hebt nu geen hulpmiddelen. Antwoord met alleen de uitleg.' + (draft ? `\n\nVerbeter en vul deze bestaande uitleg aan, en behoud de feiten:\n${draft}` : '') }],
+  }).finalMessage();
+  const text = msg.content.filter((b) => b.type === 'text').map((b) => b.text).join('').trim();
+  if (msg.stop_reason !== 'end_turn' || !text) throw new Error('Claude gaf geen bruikbaar antwoord.');
+  return text;
+}
+
 $('#manage-persons').addEventListener('click', personsDialog);
 function personsDialog() {
   const name = el('input', { placeholder: 'Naam' });
@@ -1564,7 +1607,7 @@ function personsDialog() {
 // notes and to-do's; with tools it searches and reads the documents themselves. The loop runs in this
 // browser with the stored Claude key. Stored encrypted:
 //   vault/chats/index.bin   { chats: [{ id, title, renamed, created, updated }] }
-//   vault/chats/<id>.bin    { messages: [{ id, role, text, t, files, docs, used, facts, todos, stopped }] }
+//   vault/chats/<id>.bin    { messages: [{ id, role, text, t, files, docs, used, facts, todos, pdfs, stopped }] }
 //   vault/chats/context.bin { text, facts: [{ id, text, t, chat }] }: background, plus facts approved with "Onthouden"
 //   vault/chat-files/<id>   files uploaded in a chat
 //   vault/text/<id>.bin     { pages: [text] }, extracted once per document so searching is fast
@@ -1672,6 +1715,7 @@ const taskFields = {
   persoon: { type: 'string', description: 'Naam uit de lijst Personen; leeg voor niemand' },
   deadline: { type: 'string', description: 'Datum als JJJJ-MM-DD; leeg voor geen deadline' },
   belang: { type: 'string', enum: ['Hoog', 'Normaal', 'Laag'] },
+  uitleg: { type: 'string', description: 'Uitleg achter het info-knopje van de taak, in Markdown. Bij wijzigen vervangt dit de hele bestaande uitleg.' },
 };
 const taskTitle = { type: 'string', description: 'Korte omschrijving van de taak' };
 const taskUnder = { type: 'string', description: 'id van de bestaande taak waar deze onder valt; leeg voor een hoofdtaak' };
@@ -1714,6 +1758,13 @@ const CHAT_TOOLS = [
     'Niet voor losse vragen, vermoedens of samenvattingen van documenten.',
     { feit: { type: 'string', description: 'Het feit in één of twee zinnen, begrijpelijk zonder dit gesprek, met concrete namen, bedragen en datums' },
       vervangt: { type: 'string', description: 'Optioneel: id van een onthouden feit dat hierdoor achterhaald is' } }, ['feit']),
+  chatTool('maak_pdf',
+    'Maakt een nieuwe, opgemaakte PDF (A4) van tekst die jij schrijft, zoals een verslag, overzicht, brief of checklist. Gebruik dit alleen als de gebruiker om een PDF of bestand vraagt. ' +
+    'Onder je antwoord verschijnt een kaartje om de PDF te bekijken, te downloaden of op te slaan. Een bestaande PDF aanpassen kan niet; maak voor een wijziging een nieuwe met de volledige inhoud. Afbeeldingen en tekeningen kunnen er niet in.',
+    { titel: { type: 'string', description: 'Titel; staat bovenaan de PDF, met de datum eronder, en is ook de bestandsnaam' },
+      inhoud: { type: 'string', description: 'De volledige inhoud in Markdown: koppen, alinea\'s, lijsten, checklists (- [ ]), tabellen. Herhaal de titel niet. ' +
+        'Geen emoji of HTML. Schrijf bronnen uit als gewone tekst, bijv. (Offerte dak, p. 3), zonder #doc-links en zonder id\'s, want de PDF wordt buiten de site gelezen.' },
+      liggend: { type: 'boolean', description: 'true voor liggend papier, handig bij brede tabellen' } }, ['titel', 'inhoud']),
 ];
 
 const plain = (s) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
@@ -1791,6 +1842,7 @@ function taskValues(input) {
     v.title = String(input.titel).trim();
     if (!v.title) throw new Error('de titel ontbreekt');
   }
+  if (input.uitleg !== undefined) v.info = String(input.uitleg).trim();
   if (input.persoon !== undefined) {
     const name = String(input.persoon).trim();
     v.person = name && todo.persons.find((p) => plain(p) === plain(name));
@@ -1873,7 +1925,7 @@ async function runChatTool(name, input, run, chatId) {
     const c = findChat(input.chat);
     if (!c) throw new Error(`geen chat met id “${input.chat}”`);
     status(`Leest chat “${c.title}”…`);
-    const text = (await freshChat(c)).messages.map((m) => `${m.role === 'user' ? 'Gebruiker' : 'Assistent'} (${fmtDateTime(m.t)}):\n${m.text}`).join('\n\n');
+    const text = (await freshChat(c)).messages.map((m) => `${m.role === 'user' ? 'Gebruiker' : 'Assistent'} (${fmtDateTime(m.t)}):\n${m.text}${(m.pdfs || []).map((p) => `\n\n[Gemaakte PDF “${p.title}”]\n${p.text}`).join('')}`).join('\n\n');
     return `Chat “${c.title}”\n\n` + (text.length > 120000 ? `(Alleen het laatste deel, vanwege de lengte.)\n…${text.slice(-120000)}` : text);
   }
   if (name === 'stel_feit_voor') {
@@ -1883,6 +1935,15 @@ async function runChatTool(name, input, run, chatId) {
     if (input.vervangt && !old) throw new Error(`geen onthouden feit met id “${input.vervangt}”`);
     run.facts.push({ id: uid(), text, ...(old ? { replaces: old.id, oldText: old.text } : {}) });
     return 'Voorgesteld. Het voorstel staat onder je antwoord; de gebruiker beslist of het bewaard wordt.';
+  }
+  if (name === 'maak_pdf') {
+    const p = { id: uid(), title: String(input.titel || '').trim(), text: String(input.inhoud || '').trim(), t: Date.now(), ...(input.liggend === true ? { wide: true } : {}) };
+    if (!p.title || !p.text) throw new Error('de titel of de inhoud ontbreekt');
+    status(`Maakt PDF “${p.title}”…`);
+    await madePdf(p);   // problems show up now, while Claude can still fix them
+    run.abort.signal.throwIfAborted();
+    run.pdfs.push(p);
+    return 'De PDF is gemaakt en staat onder je antwoord. Hij staat nog niet bij Documenten; dat beslist de gebruiker. Herhaal de inhoud niet in je antwoord.';
   }
   const d = input.document ? findSource(input.document, chatId) : null;
   if (input.document && !d) throw new Error(`geen document met id “${input.document}”`);
@@ -1917,6 +1978,145 @@ async function runChatTool(name, input, run, chatId) {
   throw new Error('onbekend hulpmiddel');
 }
 
+// ----- making PDFs -----
+// Claude writes the content as Markdown; pdfmake (loaded the first time it is needed) turns it into a
+// PDF in this browser. A chat only stores the Markdown: { id, title, text, wide, t }. The PDF becomes a
+// real document when someone clicks "Opslaan bij Documenten"; that document points back with `madeFrom`.
+const PDFMAKE_URL = 'https://cdnjs.cloudflare.com/ajax/libs/pdfmake/0.2.12/';
+const PDFMAKE_FILES = [
+  ['pdfmake.min.js', 'sha384-UbICcZf4B6+FB/cmTNLOqZzUc40rHayX14EhEDfAnFhmte7yAAA7s081OeuC8VVT'],
+  ['vfs_fonts.min.js', 'sha384-nXUiXap6sIVQQCtbYdJPsTOTJwv3rZjOdv8Ckh+3udRCVp3YLpdgHnjpPHD/LaC0'],
+];
+let pdfMaker = null;
+function loadPdfMaker() {
+  const load = ([file, integrity]) => new Promise((ok, fail) => {
+    const s = el('script', { src: PDFMAKE_URL + file, integrity, crossorigin: 'anonymous', onload: ok,
+      onerror: () => { s.remove(); fail(new Error('het onderdeel dat PDF\'s maakt kon niet geladen worden; controleer de internetverbinding')); } });
+    document.head.append(s);
+  });
+  pdfMaker ||= load(PDFMAKE_FILES[0]).then(() => load(PDFMAKE_FILES[1])).catch((e) => { pdfMaker = null; throw e; });
+  return pdfMaker;
+}
+// The PDF font has no arrows, check marks or emoji; those would show up as empty boxes.
+const PDF_CHARS = { '→': '->', '←': '<-', '↔': '<->', '⇒': '=>', '✓': 'v', '✔': 'v', '✅': 'v', '☑': '[x]', '☐': '[ ]', '✗': 'x', '✘': 'x', '❌': 'x', '⌀': 'Ø', '∅': 'Ø' };
+const entities = document.createElement('textarea');
+function pdfText(s) {
+  entities.innerHTML = String(s ?? '').replace(/</g, '&lt;');   // marked leaves HTML entities in its text
+  return entities.value.replace(/[→←↔⇒✓✔✅☑☐✗✘❌⌀∅]/gu, (c) => PDF_CHARS[c]).replace(/€ (?=\d)/g, '€\u00a0')
+    .replace(/[\p{Extended_Pictographic}\u{1F1E6}-\u{1F1FF}\u{1F3FB}-\u{1F3FF}\uFE0F\u200D]/gu, (c) => ('©®™'.includes(c) ? c : ''));
+}
+function pdfInline(tokens = [], style = {}) {
+  return tokens.flatMap((t) => {
+    if (t.type === 'strong') return pdfInline(t.tokens, { ...style, bold: true });
+    if (t.type === 'em') return pdfInline(t.tokens, { ...style, italics: true });
+    if (t.type === 'del') return pdfInline(t.tokens, { ...style, decoration: 'lineThrough' });
+    if (t.type === 'link') return pdfInline(t.tokens, /^(https?:|mailto:)/i.test(t.href) ? { ...style, link: t.href, color: '#1f5fa8' } : style);
+    if (t.type === 'br') return [{ text: '\n', ...style }];
+    if (t.type === 'html') return /^<br\s*\/?>/i.test(t.raw) ? [{ text: '\n', ...style }] : [];
+    if (t.type === 'codespan') return [{ text: pdfText(t.text), ...style, background: '#eef0f3' }];
+    if (t.tokens) return pdfInline(t.tokens, style);
+    return [{ text: pdfText(t.text), ...style }];
+  });
+}
+function pdfBlocks(tokens = []) {
+  return tokens.flatMap((t) => {
+    switch (t.type) {
+      case 'heading': return [{ text: pdfInline(t.tokens), style: 'h' + Math.min(t.depth, 3), headlineLevel: 1 }];
+      case 'paragraph': return [{ text: pdfInline(t.tokens), margin: [0, 0, 0, 8] }];
+      case 'text': return [{ text: t.tokens ? pdfInline(t.tokens) : pdfText(t.text), margin: [0, 0, 0, 2] }];   // inside a list
+      case 'list': {
+        const items = t.items.map((i) => {
+          const stack = pdfBlocks(i.tokens);
+          if (!i.task) return { stack };
+          const box = [{ type: 'rect', x: 0, y: 2, w: 8, h: 8, lineWidth: 0.8, lineColor: '#555555' }];
+          if (i.checked) box.push({ type: 'polyline', lineWidth: 1.3, lineColor: '#1f5fa8', points: [{ x: 1.7, y: 6 }, { x: 3.5, y: 8 }, { x: 6.6, y: 3.8 }] });
+          return { columns: [{ width: 15, canvas: box }, { width: '*', stack }], listType: 'none' };
+        });
+        const margin = [0, 0, 0, 6];
+        if (t.items.every((i) => i.task)) return [{ stack: items, margin }];
+        return [t.ordered ? { ol: items, start: Number(t.start) || 1, margin } : { ul: items, margin }];
+      }
+      case 'table': {
+        const cell = (c, n, extra) => ({ text: pdfInline(c.tokens), alignment: t.align[n] || 'left', ...extra });
+        return [{ margin: [0, 2, 0, 10], fontSize: t.header.length > 6 ? 8 : 9.5, layout: 'td',
+          table: { headerRows: 1, dontBreakRows: true, widths: t.header.map(() => 'auto'),
+            body: [t.header.map((c, n) => cell(c, n, { bold: true, fillColor: '#e9edf2' })), ...t.rows.map((r) => r.map((c, n) => cell(c, n)))] } }];
+      }
+      case 'blockquote': return [{ stack: pdfBlocks(t.tokens), margin: [12, 0, 0, 6], color: '#555555', italics: true }];
+      case 'code': return [{ text: pdfText(t.text), preserveLeadingSpaces: true, fontSize: 9, background: '#eef0f3', margin: [0, 0, 0, 8] }];
+      case 'hr': return [{ canvas: [{ type: 'line', x1: 0, y1: 0, x2: 200, y2: 0, lineWidth: 0.6, lineColor: '#b8bec6' }], margin: [0, 4, 0, 10] }];
+      default: return [];   // blank lines, HTML
+    }
+  });
+}
+function pdfDefinition(p) {
+  const tokens = marked.lexer(p.text).filter((t) => t.type !== 'space');
+  if (tokens[0]?.type === 'heading' && plain(tokens[0].text) === plain(p.title)) tokens.shift();   // the title is already on top
+  const title = pdfText(p.title), date = new Date(p.t).toLocaleDateString('nl-NL', { day: 'numeric', month: 'long', year: 'numeric' });
+  const content = pdfBlocks(tokens);
+  if (!content.length) throw new Error('de inhoud is leeg');
+  return {
+    info: { title, creationDate: new Date(p.t) }, pageSize: 'A4', pageOrientation: p.wide || tokens.some((t) => t.type === 'table' && t.header.length > 6) ? 'landscape' : 'portrait', pageMargins: [56, 56, 56, 60],
+    content: [{ text: title, style: 'title' }, { text: date, color: '#666666', margin: [0, 0, 0, 16] }, ...content],
+    footer: (page, pages) => ({ margin: [56, 20, 56, 0], fontSize: 8.5, color: '#666666',
+      columns: [{ width: '*', text: title }, { width: 90, text: `Pagina ${page} van ${pages}`, alignment: 'right' }] }),
+    defaultStyle: { fontSize: 10.5, lineHeight: 1.25, color: '#1d2126' },
+    styles: { title: { fontSize: 21, bold: true, lineHeight: 1.1, margin: [0, 0, 0, 3] }, h1: { fontSize: 16, bold: true, margin: [0, 10, 0, 5] },
+      h2: { fontSize: 13.5, bold: true, margin: [0, 9, 0, 4] }, h3: { fontSize: 11.5, bold: true, margin: [0, 7, 0, 3] } },
+    pageBreakBefore: (node, after) => node.headlineLevel === 1 && after.length === 0,   // no heading alone at the bottom
+  };
+}
+const PDF_LAYOUTS = { td: { hLineWidth: () => 0.5, vLineWidth: () => 0.5, hLineColor: () => '#c3c9d1', vLineColor: () => '#c3c9d1', paddingTop: () => 4, paddingBottom: () => 3 } };
+// A made PDF in the shape of a document, with its bytes in the file cache, so the viewer can open it.
+async function madePdf(p) {
+  if (!fileCache.has(p.id)) {
+    await loadPdfMaker();
+    let timer;
+    const bytes = await Promise.race([
+      new Promise((ok) => pdfMake.createPdf(pdfDefinition(p), PDF_LAYOUTS).getBuffer(ok)),
+      new Promise((_, fail) => { timer = setTimeout(() => fail(new Error('het maken van de PDF duurde te lang')), 60000); }),
+    ]).finally(() => clearTimeout(timer));
+    fileCache.set(p.id, new Uint8Array(bytes).buffer);
+  }
+  const name = (p.title.replace(/[\\/:*?"<>|\x00-\x1f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 100) || 'Document') + '.pdf';
+  return { id: p.id, name, title: p.title, ext: 'pdf', mime: 'application/pdf', size: fileCache.get(p.id).byteLength };
+}
+function savePdfDialog(p) {
+  const title = el('input', { value: p.title, 'aria-label': 'Naam' }), folder = folderSelect(null);
+  const save = el('button', { 'data-write': true, onclick: async () => {
+    const t = title.value.trim(); if (!t) return title.focus();
+    save.disabled = true; save.textContent = 'Bezig…';
+    try {
+      const d = await madePdf(p), bytes = new Uint8Array(fileCache.get(p.id)), id = await docId(bytes);
+      if (!(await getSha(P.file(id)))) await putBin(P.file(id), await encrypt(bytes));
+      const doc = { ...d, id, title: t, added: Date.now(), notes: [], madeFrom: p.id, ...(folder.value ? { folder: folder.value } : {}) };
+      await saveManifest((m) => { if (!m.docs.some((x) => x.id === id || x.madeFrom === p.id)) m.docs.push(doc); });
+      fileCache.set(id, bytes.buffer);
+      closeModal(); renderChat(); toast(`“${t}” staat nu bij Documenten.`);
+    } catch (e) { toast('Opslaan mislukt: ' + e.message, true); save.disabled = false; save.textContent = 'Opslaan'; }
+  } }, 'Opslaan');
+  openModal({ title: 'Opslaan bij Documenten', body: [el('label', {}, 'Naam', title), el('label', {}, 'In map', folder)],
+    actions: [el('button', { class: 'ghost', onclick: closeModal }, 'Annuleren'), save] });
+}
+function pdfCard(p) {
+  const stored = manifest.docs.find((d) => d.madeFrom === p.id);
+  const act = (label, fn) => el('button', { class: 'ghost small', onclick: async (e) => {
+    const b = e.currentTarget; b.disabled = true;
+    try { await fn(await madePdf(p)); } catch (err) { console.error(err); toast('PDF maken mislukt: ' + err.message, true); }
+    b.disabled = false;
+  } }, label);
+  return el('div', { class: 'fact' }, el('div', { class: 'field-label' }, 'PDF'), el('div', {}, `📄 ${p.title}`),
+    el('div', { class: 'attach-row' }, act('Bekijken', (d) => openDoc(d)),
+      act('Downloaden', (d) => {
+        const url = URL.createObjectURL(new Blob([fileCache.get(d.id)], { type: d.mime }));
+        el('a', { href: url, download: d.name }).click();
+        setTimeout(() => URL.revokeObjectURL(url), 60000);
+      }),
+      stored ? el('small', { class: 'muted' }, `✓ Opgeslagen in ${folderLabel(docFolder(stored))}`)
+        : el('button', { class: 'small', 'data-write': true, onclick: () => savePdfDialog(p) }, 'Opslaan bij Documenten')));
+}
+const pdfNote = (p) => `PDF “${p.title}”, eerder in deze chat door jou gemaakt met maak_pdf. Inhoud:\n${p.text}`;
+
 // ----- what Claude knows from the start -----
 const CHAT_SYSTEM = [
   'Je bent de assistent van TweedeDijk, een kleine Nederlandse werkgroep. Je kent hun project en documenten en beantwoordt vragen daarover.',
@@ -1932,6 +2132,7 @@ const CHAT_SYSTEM = [
     'Verwijs naar een chat met precies zo\'n link: [Titel van de chat](#chat:1a2b3c4d).',
   'Je kunt taken op de to-do-lijst zetten, wijzigen en afvinken, maar alleen als de gebruiker daarom vraagt; opper een taak anders alleen in je antwoord. ' +
     'Zeg pas dat het gelukt is als het hulpmiddel dat meldt, en noem geen taak-id\'s in je antwoord. Taken verwijderen kan alleen de gebruiker zelf, op het tabblad To-do.',
+  'Vraagt de gebruiker om een PDF, maak die dan met maak_pdf. Neem alleen feiten op die je hebt nagezocht of die de gebruiker geeft, en meld in je antwoord wat nog ontbreekt of gecontroleerd moet worden.',
   'Verder kun je niets wijzigen op de website en je kunt de Google Agenda op het tabblad Planning niet zien.',
 ].join('\n');
 
@@ -1945,7 +2146,7 @@ const docList = () => `# Documenten (${manifest.docs.length})\n\n` + (sortedDocs
 function todoText() {
   const tree = taskTree(todo.items);
   const lines = (parent, indent) => (tree.get(parent) || []).flatMap((i) => [
-    `${indent}- [${i.done ? 'x' : ' '}] (id ${shortId(i.id)}) ${i.title}${i.person ? ` · ${i.person}` : ''}${i.deadline ? ` · deadline ${i.deadline}` : ''} · belang: ${IMP[i.importance] || 'Normaal'}`,
+    `${indent}- [${i.done ? 'x' : ' '}] (id ${shortId(i.id)}) ${i.title}${i.person ? ` · ${i.person}` : ''}${i.deadline ? ` · deadline ${i.deadline}` : ''} · belang: ${IMP[i.importance] || 'Normaal'}${i.info ? ` · uitleg: ${i.info.replace(/\s+/g, ' ')}` : ''}`,
     ...lines(i.id, indent + '  ')]);
   return '# To-do-lijst (ingesprongen = subtaak)\n\n' + (lines('', '').join('\n') || 'Geen taken.') + (todo.persons.length ? `\n\nPersonen: ${todo.persons.join(', ')}` : '');
 }
@@ -1987,7 +2188,7 @@ async function userContent(m, withImages) {
 async function answerChat(id) {
   if (chatRuns.has(id)) return;
   const chat = chatCache.get(id);
-  const run = { text: '', status: 'Denkt na…', abort: new AbortController(), used: new Set(), facts: [], todos: [] };
+  const run = { text: '', status: 'Denkt na…', abort: new AbortController(), used: new Set(), facts: [], todos: [], pdfs: [] };
   chatRuns.set(id, run); chatErrors.delete(id);
   renderChat();
   const { signal } = run.abort;
@@ -1995,20 +2196,25 @@ async function answerChat(id) {
   try {
     const client = await claudeClient();
     let live = chatLive.get(id);
+    const made = [];   // PDFs from the previous answer, told to Claude along with the next question
     // Thinking blocks are only valid behind an unchanged history, so `live` is append-only with a fixed
     // system prompt. Whenever that can't be guaranteed, start again from the stored text.
     if (!live || live.count !== chat.messages.length - 1 || live.version !== contextVersion || live.bytes > CHAT_MAX_BYTES) {
       live = { version: contextVersion, messages: [], bytes: 0 };   // version first: a change while loading counts as newer
       live.system = await buildChatSystem();
       for (const m of chat.messages.slice(0, -1)) {
-        if (m.role === 'user') live.messages.push({ role: 'user', content: await userContent(m, false) });
-        else if (m.text) live.messages.push({ role: 'assistant', content: m.text });
+        if (m.role === 'user') live.messages.push({ role: 'user', content: [...made.splice(0), ...await userContent(m, false)] });
+        else {
+          if (m.text) live.messages.push({ role: 'assistant', content: m.text });
+          made.push(...(m.pdfs || []).map((p) => ({ type: 'text', text: pdfNote(p) })));
+        }
       }
     }
     chatLive.delete(id);   // put back only after a complete answer
     const add = (msg) => { live.messages.push(msg); live.bytes += JSON.stringify(msg).length; };
-    add({ role: 'user', content: await userContent(chat.messages.at(-1), true) });
+    add({ role: 'user', content: [...made, ...await userContent(chat.messages.at(-1), true)] });
 
+    let cut = false;
     for (let round = 0; ; round++) {
       signal.throwIfAborted();
       const before = run.text ? run.text + '\n\n' : '';
@@ -2024,10 +2230,13 @@ async function answerChat(id) {
         messages: live.messages,
       }, { signal });
       stream.on('text', (delta) => { part += delta; run.text = before + part; run.status = ''; drawRun(id); });
+      stream.on('streamEvent', (e) => {   // writing a PDF takes a while and shows no text
+        if (e.type === 'content_block_start' && e.content_block.name === 'maak_pdf') { run.status = 'Schrijft de PDF…'; drawRun(id); }
+      });
       const msg = await stream.finalMessage();
       if (msg.stop_reason === 'refusal') throw new Error('Claude heeft deze vraag geweigerd.');
       add({ role: 'assistant', content: msg.content });
-      if (msg.stop_reason === 'max_tokens') { run.text += '\n\n*(Afgebroken: het antwoord werd te lang.)*'; break; }
+      if (msg.stop_reason === 'max_tokens') { run.text += '\n\n*(Afgebroken: het antwoord werd te lang.)*'; cut = true; break; }
       if (msg.stop_reason !== 'tool_use') break;
       const results = [];
       for (const b of msg.content.filter((x) => x.type === 'tool_use')) {
@@ -2040,15 +2249,15 @@ async function answerChat(id) {
       add({ role: 'user', content: results });
       run.status = 'Denkt na…'; drawRun(id);
     }
-    if (!run.text.trim()) throw new Error('Claude gaf een leeg antwoord.');
+    if (!run.text.trim() && !run.pdfs.length) throw new Error('Claude gaf een leeg antwoord.');
     live.count = chat.messages.length + 1;
-    chatLive.set(id, live);
+    if (!cut) chatLive.set(id, live);   // a cut-off answer may end in half a tool call, which can't be continued
   } catch (e) {
     if (!signal.aborted) { console.error(e); failed = claudeError(e); }
   }
   // A stopped answer keeps what was already written; a failed one can be retried.
-  if (!failed && (run.text || signal.aborted)) {
-    chat.messages.push({ id: uid(), role: 'assistant', text: run.text, t: Date.now(), used: [...run.used], ...(run.facts.length ? { facts: run.facts } : {}), ...(run.todos.length ? { todos: run.todos } : {}), ...(signal.aborted ? { stopped: true } : {}) });
+  if (!failed && (run.text || run.pdfs.length || signal.aborted)) {
+    chat.messages.push({ id: uid(), role: 'assistant', text: run.text, t: Date.now(), used: [...run.used], ...(run.facts.length ? { facts: run.facts } : {}), ...(run.todos.length ? { todos: run.todos } : {}), ...(run.pdfs.length ? { pdfs: run.pdfs } : {}), ...(signal.aborted ? { stopped: true } : {}) });
   }
   if (failed) chatErrors.set(id, failed);
   chatRuns.delete(id);
@@ -2245,7 +2454,7 @@ function chatMarkdown(text) {
     else if (/^#chat:/.test(a.getAttribute('href') || '')) {
       const ref = a.getAttribute('href').slice(6);
       a.classList.add('cite');
-      a.addEventListener('click', (e) => { e.preventDefault(); const c = findChat(ref); c ? openChat(c.id) : toast('Deze chat bestaat niet meer.', true); });
+      a.addEventListener('click', (e) => { e.preventDefault(); const c = findChat(ref); if (c) { closeModal(); if (currentView !== 'chat') show('chat'); } c ? openChat(c.id) : toast('Deze chat bestaat niet meer.', true); });
     } else { a.target = '_blank'; a.rel = 'noopener noreferrer'; }
   }
   return md;
@@ -2304,6 +2513,7 @@ function chatMessage(m) {
     m.todos?.length > 0 && el('div', { class: 'fact' }, el('div', { class: 'field-label' }, 'To-do-lijst'),
       m.todos.map((t) => el('div', {}, `✓ ${t.action}: ${t.text}`)),
       el('div', { class: 'attach-row' }, el('button', { class: 'ghost small', onclick: () => $('[data-view=todo]').click() }, 'Bekijk to-do-lijst'))),
+    (m.pdfs || []).map(pdfCard),
     (m.facts || []).map((f) => factCard(f, currentChat)),
     m.text && el('div', { class: 'msg-actions' }, el('button', { class: 'linkish', onclick: () =>
       navigator.clipboard.writeText(m.text).then(() => toast('Gekopieerd.'), () => toast('Kopiëren mislukt.', true)) }, 'Kopiëren'),

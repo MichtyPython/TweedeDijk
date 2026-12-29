@@ -518,6 +518,7 @@ button.pill.fold { font: inherit; color: var(--text); box-shadow: none; padding:
 .cal-hint { margin-top: .75rem; }
 .form-row { display: grid; grid-template-columns: 1fr 1fr; gap: .75rem; align-items: end; }
 .modal-body label.form-check { padding-bottom: .6rem; }
+button.has-info { color: var(--accent); border-color: rgba(var(--accent-rgb), .45); }
 button.in-cal { color: var(--ok); border-color: rgba(74, 222, 128, .35); }
 @media (max-width: 760px) { .todo-item { grid-template-columns: auto 1fr; } .todo-item .actions { grid-column: 2; flex-wrap: wrap; } .todo-sub { margin-left: .2rem; padding-left: .5rem; } }
 
