@@ -48,6 +48,7 @@
         <button data-view="docs" class="active">Documenten</button>
         <button data-view="todo">To-do</button>
         <button data-view="constructie">Constructie</button>
+        <button data-view="onkosten">Onkosten</button>
         <button data-view="planning">Planning</button>
         <button data-view="chat">Chat</button>
       </nav>
@@ -128,6 +129,35 @@
       <section id="view-constructie" class="view" hidden>
         <div class="placeholder"><h2 class="gradient-text">Constructie</h2><p class="muted">Hier komt binnenkort meer.</p></div>
       </section>
+      <!-- Onkosten -->
+      <section id="view-onkosten" class="view" hidden>
+        <div class="toolbar">
+          <input id="expense-search" type="search" placeholder="Zoek op leverancier, omschrijving, bedrag…">
+          <button id="expense-photo" data-write>Foto maken</button>
+          <button id="expense-pick" class="ghost" data-write>Bestand kiezen</button>
+          <input id="expense-camera" type="file" accept="image/*" capture="environment" hidden>
+          <input id="expense-file" type="file" accept="application/pdf,.pdf,image/*" multiple hidden>
+        </div>
+        <div class="toolbar expense-filters">
+          <select id="expense-year" aria-label="Jaar"></select>
+          <select id="expense-category" aria-label="Categorie"></select>
+          <select id="expense-payer" aria-label="Betaald door"></select>
+          <select id="expense-funding" aria-label="Betaald uit"></select>
+          <select id="expense-status" aria-label="Status"></select>
+        </div>
+        <p id="expense-busy" class="busy" hidden></p>
+        <div id="expense-stats" class="expense-stats" hidden></div>
+        <p id="expense-empty" class="empty" hidden></p>
+        <table id="expense-table" class="table" hidden>
+          <thead><tr><th>Nr.</th><th>Datum</th><th>Leverancier</th><th>Categorie</th><th>Betaald door</th><th class="num">Totaal</th><th>Status</th></tr></thead>
+          <tbody></tbody>
+        </table>
+        <div id="expense-totals" hidden>
+          <h3>Totalen per categorie en jaar</h3>
+          <div class="scroll-x"><table id="expense-totals-table" class="totals"></table></div>
+        </div>
+      </section>
+
       <section id="view-planning" class="view" hidden>
         <div class="toolbar">
           <div class="segmented" role="group" aria-label="Agendaweergave">

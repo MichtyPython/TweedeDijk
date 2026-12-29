@@ -2,7 +2,8 @@
 
 Private group site on GitHub Pages: https://michtypython.github.io/TweedeDijk/
 
-Tabs: **Documenten** (PDFs with Claude summaries and notes), **To-do**, **Constructie**, **Planning**,
+Tabs: **Documenten** (PDFs with Claude summaries and notes), **To-do**, **Constructie**,
+**Onkosten** (receipts and invoices, read by Claude), **Planning**,
 **Chat** (ask Claude about the project).
 
 ## How the protection works
@@ -43,6 +44,14 @@ letter, checklist): the browser makes the file, and it is only added to Document
 downloads it as an editable Word file. It uses the same Claude API key. Chats, files
 uploaded in a chat, and the extracted document text (`vault/text/`) are stored encrypted. The login
 is shared, so everybody who can log in sees all chats.
+
+## Onkosten
+
+Take a photo of a receipt or pick PDFs/photos. The file is first stored encrypted (`vault/expense-files/`), then
+Claude fills in supplier, date, amounts, VAT and category. Every line stays **Te controleren** until someone
+compares it with the file and clicks **Klopt**. The site itself checks that the amounts add up and warns about
+possible duplicates. The list is `vault/expenses.bin`. Photos over 1.5 MB are stored as a smaller JPEG
+(longest side at most 2600 pixels). Quotes (offertes) don't count in the totals.
 
 ## Testing locally
 
