@@ -2975,6 +2975,7 @@ function workLate(w) {
 
 // ----- drawing -----
 function renderBuilding() {
+  if (workDrag?.ghost) { workDrag.stale = true; return; }   // redrawn after the drop
   const items = building.items, steps = workSteps(items), scroller = $('#work-scroll'), left = scroller.scrollLeft;
   const empty = $('#work-empty');
   empty.hidden = items.length > 0;
@@ -3007,8 +3008,8 @@ function renderBuilding() {
 function workTile(w) {
   const open = openWork === w.id, late = workLate(w), body = `work-body-${w.id}`;
   const next = w.status !== 'done' && [...(w.visits || [])].sort(byVisit).find((v) => daysLeft(visitEnd(v)) >= 0);
-  return el('article', { class: `work-tile is-${w.status}${open ? ' open' : ''}`, 'data-work': w.id },
-    el('button', { class: 'work-toggle', type: 'button', 'aria-expanded': String(open), 'aria-controls': open && body, onclick: () => toggleWork(w.id) },
+  return el('article', { class: `work-tile is-${w.status}${open ? ' open' : ''}${canWrite() ? ' can-drag' : ''}`, 'data-work': w.id },
+    el('button', { class: 'work-toggle', type: 'button', title: canWrite() && 'Klik voor de details, sleep om te verplaatsen', onpointerdown: (e) => startWorkDrag(e, w.id), 'aria-expanded': String(open), 'aria-controls': open && body, onclick: () => toggleWork(w.id) },
       el('span', { class: `badge work-${w.status}` }, (w.status === 'done' ? '✓ ' : '') + WORK_STATUS[w.status]),
       el('span', { class: 'work-fold', 'aria-hidden': 'true' }, open ? '▴' : '▾'),
       el('span', { class: 'work-title' }, w.title),
@@ -3053,6 +3054,92 @@ function scrollToNow(smooth = true) {
   if (!now) return;
   const a = now.getBoundingClientRect(), b = box.getBoundingClientRect();
   box.scrollBy({ left: a.left - b.left - Math.max(0, (b.width - a.width) / 2), behavior: smooth ? 'smooth' : 'auto' });
+}
+
+// ----- dragging a tile to another step -----
+// Mouse or pen only: on a touch screen the same gesture scrolls. The middle of a column means "at the same
+// time as this step", the edge between two columns means "a step of its own here". An emptied step
+// disappears by itself, because placeWork renumbers the steps.
+let workDrag = null;   // { id, x, y, dx, dy, ghost, place, stale }
+function startWorkDrag(e, id) {
+  if (e.button !== 0 || e.pointerType === 'touch' || !canWrite() || workDrag) return;
+  const tile = e.currentTarget.closest('.work-tile'), r = tile.getBoundingClientRect(), from = { x: e.clientX, y: e.clientY };
+  const drag = workDrag = { id, ...from, dx: from.x - r.left, dy: from.y - r.top, ghost: null, place: null, stale: false };
+  const stop = new AbortController(), on = (type, fn) => window.addEventListener(type, fn, { signal: stop.signal, capture: true });
+  const end = (drop) => {
+    stop.abort();
+    workDrag = null;
+    if (!drag.ghost) return;
+    drag.ghost.remove();
+    document.body.classList.remove('work-dragging');
+    // The click that follows a drop must not unfold the tile.
+    const swallow = (c) => { c.stopPropagation(); c.preventDefault(); };
+    window.addEventListener('click', swallow, { capture: true, once: true });
+    setTimeout(() => window.removeEventListener('click', swallow, { capture: true }), 0);
+    if (drop && drag.place) saveBuilding((b) => placeWork(b.items, id, drag.place));
+    else renderBuilding();
+  };
+  on('pointermove', (m) => {
+    if (!(m.buttons & 1)) return end(false);   // released outside the window
+    drag.x = m.clientX; drag.y = m.clientY;
+    if (!drag.ghost) {
+      if (Math.hypot(drag.x - from.x, drag.y - from.y) < 6) return;
+      const now = $(`[data-work="${id}"]`);
+      if (!now) return end(false);
+      drag.ghost = now.cloneNode(true);
+      drag.ghost.querySelector('.work-body')?.remove();
+      drag.ghost.removeAttribute('data-work');
+      drag.ghost.setAttribute('aria-hidden', 'true');
+      drag.ghost.classList.remove('open');
+      drag.ghost.classList.add('work-ghost');
+      const width = Math.min(r.width, 256);
+      drag.ghost.style.width = `${width}px`;
+      drag.dx = Math.min(drag.dx, width - 20);
+      now.classList.add('dragged');
+      document.body.append(drag.ghost);
+      document.body.classList.add('work-dragging');
+      requestAnimationFrame(frame);
+    }
+    showWorkDrag(drag);
+  });
+  on('pointerup', () => { if (drag.ghost) showWorkDrag(drag); end(true); });
+  on('pointercancel', () => end(false));
+  on('blur', (b) => { if (b.target === window) end(false); });
+  on('keydown', (k) => { if (k.key === 'Escape' && drag.ghost) { k.preventDefault(); k.stopPropagation(); end(false); } });
+  // Near the left or right edge the timeline scrolls along, also when the mouse stands still.
+  let last = 0;
+  const frame = (t) => {
+    if (workDrag !== drag) return;
+    const b = $('#work-scroll').getBoundingClientRect(), zone = 80, time = last ? Math.min(t - last, 50) : 0;
+    last = t;
+    const push = drag.x > b.right - zone ? Math.min(1, (drag.x - b.right + zone) / zone) : drag.x < b.left + zone ? -Math.min(1, (b.left + zone - drag.x) / zone) : 0;
+    if (push) { $('#work-scroll').scrollLeft += push * time * .9; showWorkDrag(drag); }
+    requestAnimationFrame(frame);
+  };
+}
+function showWorkDrag(drag) {   // moves the tile along with the mouse and marks where it would land
+  drag.ghost.style.transform = `translate(${drag.x - drag.dx}px, ${drag.y - drag.dy}px) rotate(1.5deg)`;
+  const columns = $$('#work-line .work-step'), steps = workSteps(building.items), box = $('#work-scroll').getBoundingClientRect();
+  columns.forEach((c) => c.classList.remove('drop-with', 'drop-before', 'drop-after'));
+  drag.place = null;
+  if (drag.y < box.top - 60 || drag.y > box.bottom + 60) return;
+  const alone = (n) => steps[n]?.length === 1 && steps[n][0].id === drag.id;
+  const x = Math.min(Math.max(drag.x, box.left), box.right);
+  let before = columns.length;   // the new step comes before this one
+  for (const [n, c] of columns.entries()) {
+    const r = c.getBoundingClientRect(), edge = Math.min(56, r.width * .2);
+    if (x < r.left + edge) { before = n; break; }
+    if (x <= r.right - edge) {
+      if (steps[n].some((w) => w.id === drag.id)) return;   // already there
+      drag.place = `with:${steps[n][0].id}`;
+      c.classList.add('drop-with');
+      return;
+    }
+  }
+  if (alone(before) || alone(before - 1)) return;   // that is where it already is
+  drag.place = before ? `after:${steps[before - 1].find((w) => w.id !== drag.id).id}` : 'first';
+  if (before < columns.length) columns[before].classList.add('drop-before');
+  else columns.at(-1).classList.add('drop-after');
 }
 
 // ----- photos -----
