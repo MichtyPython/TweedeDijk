@@ -1759,8 +1759,8 @@ const CHAT_TOOLS = [
     { feit: { type: 'string', description: 'Het feit in één of twee zinnen, begrijpelijk zonder dit gesprek, met concrete namen, bedragen en datums' },
       vervangt: { type: 'string', description: 'Optioneel: id van een onthouden feit dat hierdoor achterhaald is' } }, ['feit']),
   chatTool('maak_pdf',
-    'Maakt een nieuwe, opgemaakte PDF (A4) van tekst die jij schrijft, zoals een verslag, overzicht, brief of checklist. Gebruik dit alleen als de gebruiker om een PDF of bestand vraagt. ' +
-    'Onder je antwoord verschijnt een kaartje om de PDF te bekijken, te downloaden of op te slaan. Een bestaande PDF aanpassen kan niet; maak voor een wijziging een nieuwe met de volledige inhoud. Afbeeldingen en tekeningen kunnen er niet in.',
+    'Maakt een nieuwe, opgemaakte PDF (A4) van tekst die jij schrijft, zoals een verslag, overzicht, brief of checklist. Gebruik dit alleen als de gebruiker om een PDF, Word-document of ander bestand vraagt. ' +
+    'Onder je antwoord verschijnt een kaartje om het document te bekijken, als PDF of als bewerkbaar Word-bestand (.docx) te downloaden, of als PDF op te slaan. Eén keer aanroepen is genoeg voor beide. Een bestaande PDF aanpassen kan niet; maak voor een wijziging een nieuwe met de volledige inhoud. Afbeeldingen en tekeningen kunnen er niet in.',
     { titel: { type: 'string', description: 'Titel; staat bovenaan de PDF, met de datum eronder, en is ook de bestandsnaam' },
       inhoud: { type: 'string', description: 'De volledige inhoud in Markdown: koppen, alinea\'s, lijsten, checklists (- [ ]), tabellen. Herhaal de titel niet. ' +
         'Geen emoji of HTML. Schrijf bronnen uit als gewone tekst, bijv. (Offerte dak, p. 3), zonder #doc-links en zonder id\'s, want de PDF wordt buiten de site gelezen.' },
@@ -1943,7 +1943,7 @@ async function runChatTool(name, input, run, chatId) {
     await madePdf(p);   // problems show up now, while Claude can still fix them
     run.abort.signal.throwIfAborted();
     run.pdfs.push(p);
-    return 'De PDF is gemaakt en staat onder je antwoord. Hij staat nog niet bij Documenten; dat beslist de gebruiker. Herhaal de inhoud niet in je antwoord.';
+    return 'Het document is gemaakt en staat onder je antwoord, te downloaden als PDF en als Word. Het staat nog niet bij Documenten; dat beslist de gebruiker. Herhaal de inhoud niet in je antwoord.';
   }
   const d = input.document ? findSource(input.document, chatId) : null;
   if (input.document && !d) throw new Error(`geen document met id “${input.document}”`);
@@ -1978,7 +1978,7 @@ async function runChatTool(name, input, run, chatId) {
   throw new Error('onbekend hulpmiddel');
 }
 
-// ----- making PDFs -----
+// ----- making PDFs and Word files -----
 // Claude writes the content as Markdown; pdfmake (loaded the first time it is needed) turns it into a
 // PDF in this browser. A chat only stores the Markdown: { id, title, text, wide, t }. The PDF becomes a
 // real document when someone clicks "Opslaan bij Documenten"; that document points back with `madeFrom`.
@@ -1987,13 +1987,14 @@ const PDFMAKE_FILES = [
   ['pdfmake.min.js', 'sha384-UbICcZf4B6+FB/cmTNLOqZzUc40rHayX14EhEDfAnFhmte7yAAA7s081OeuC8VVT'],
   ['vfs_fonts.min.js', 'sha384-nXUiXap6sIVQQCtbYdJPsTOTJwv3rZjOdv8Ckh+3udRCVp3YLpdgHnjpPHD/LaC0'],
 ];
+const loadScript = (src, integrity) => new Promise((ok, fail) => {
+  const s = el('script', { src, integrity, crossorigin: 'anonymous', onload: ok,
+    onerror: () => { s.remove(); fail(new Error('het onderdeel dat documenten maakt kon niet geladen worden; controleer de internetverbinding')); } });
+  document.head.append(s);
+});
 let pdfMaker = null;
 function loadPdfMaker() {
-  const load = ([file, integrity]) => new Promise((ok, fail) => {
-    const s = el('script', { src: PDFMAKE_URL + file, integrity, crossorigin: 'anonymous', onload: ok,
-      onerror: () => { s.remove(); fail(new Error('het onderdeel dat PDF\'s maakt kon niet geladen worden; controleer de internetverbinding')); } });
-    document.head.append(s);
-  });
+  const load = ([file, integrity]) => loadScript(PDFMAKE_URL + file, integrity);
   pdfMaker ||= load(PDFMAKE_FILES[0]).then(() => load(PDFMAKE_FILES[1])).catch((e) => { pdfMaker = null; throw e; });
   return pdfMaker;
 }
@@ -2049,14 +2050,20 @@ function pdfBlocks(tokens = []) {
     }
   });
 }
-function pdfDefinition(p) {
+function madeTokens(p) {
   const tokens = marked.lexer(p.text).filter((t) => t.type !== 'space');
   if (tokens[0]?.type === 'heading' && plain(tokens[0].text) === plain(p.title)) tokens.shift();   // the title is already on top
-  const title = pdfText(p.title), date = new Date(p.t).toLocaleDateString('nl-NL', { day: 'numeric', month: 'long', year: 'numeric' });
+  return tokens;
+}
+const madeWide = (p, tokens) => !!p.wide || tokens.some((t) => t.type === 'table' && t.header.length > 6);
+const madeDate = (p) => new Date(p.t).toLocaleDateString('nl-NL', { day: 'numeric', month: 'long', year: 'numeric' });
+const madeName = (p, ext) => (p.title.replace(/[\\/:*?"<>|\x00-\x1f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 100) || 'Document') + '.' + ext;
+function pdfDefinition(p) {
+  const tokens = madeTokens(p), title = pdfText(p.title), date = madeDate(p);
   const content = pdfBlocks(tokens);
   if (!content.length) throw new Error('de inhoud is leeg');
   return {
-    info: { title, creationDate: new Date(p.t) }, pageSize: 'A4', pageOrientation: p.wide || tokens.some((t) => t.type === 'table' && t.header.length > 6) ? 'landscape' : 'portrait', pageMargins: [56, 56, 56, 60],
+    info: { title, creationDate: new Date(p.t) }, pageSize: 'A4', pageOrientation: madeWide(p, tokens) ? 'landscape' : 'portrait', pageMargins: [56, 56, 56, 60],
     content: [{ text: title, style: 'title' }, { text: date, color: '#666666', margin: [0, 0, 0, 16] }, ...content],
     footer: (page, pages) => ({ margin: [56, 20, 56, 0], fontSize: 8.5, color: '#666666',
       columns: [{ width: '*', text: title }, { width: 90, text: `Pagina ${page} van ${pages}`, alignment: 'right' }] }),
@@ -2078,8 +2085,7 @@ async function madePdf(p) {
     ]).finally(() => clearTimeout(timer));
     fileCache.set(p.id, new Uint8Array(bytes).buffer);
   }
-  const name = (p.title.replace(/[\\/:*?"<>|\x00-\x1f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 100) || 'Document') + '.pdf';
-  return { id: p.id, name, title: p.title, ext: 'pdf', mime: 'application/pdf', size: fileCache.get(p.id).byteLength };
+  return { id: p.id, name: madeName(p, 'pdf'), title: p.title, ext: 'pdf', mime: 'application/pdf', size: fileCache.get(p.id).byteLength };
 }
 function savePdfDialog(p) {
   const title = el('input', { value: p.title, 'aria-label': 'Naam' }), folder = folderSelect(null);
@@ -2098,20 +2104,104 @@ function savePdfDialog(p) {
   openModal({ title: 'Opslaan bij Documenten', body: [el('label', {}, 'Naam', title), el('label', {}, 'In map', folder)],
     actions: [el('button', { class: 'ghost', onclick: closeModal }, 'Annuleren'), save] });
 }
+// The same Markdown as an editable Word file, with real styles, numbering and clickable check boxes.
+const DOCX_FILE = ['https://cdn.jsdelivr.net/npm/docx@9.22.0/dist/index.iife.js', 'sha384-S0MwY4oBATcPI39cpFWFKtdK1myWvRzf+exfy17TQ8mrNn/BCDf5pq52T5iZ/Mld'];
+let wordMaker = null;
+function loadWordMaker() {
+  wordMaker ||= loadScript(...DOCX_FILE).catch((e) => { wordMaker = null; throw e; });
+  return wordMaker;
+}
+async function madeWord(p) {
+  await loadWordMaker();
+  const D = docx, tokens = madeTokens(p), wide = madeWide(p, tokens), title = pdfText(p.title), MARGIN = 1134;
+  const textWidth = (wide ? 16838 : 11906) - 2 * MARGIN;   // in twentieths of a point
+  const lists = [];   // one numbering definition per numbered list, so each starts at its own number
+  const levels = (make) => Array.from({ length: 9 }, (_, level) => ({ level, alignment: 'left', ...make(level), style: { paragraph: { indent: { left: 360 * (level + 1), hanging: 360 } } } }));
+  const runs = (tokens, extra = {}) => pdfInline(tokens).map((r) => {
+    const lines = r.text.split('\n');
+    const kids = lines.map((text, n) => new D.TextRun({ text, ...(n ? { break: 1 } : {}), bold: r.bold, italics: r.italics, strike: !!r.decoration,
+      ...(r.background ? { font: 'Consolas' } : {}), ...(r.link ? { style: 'Hyperlink' } : {}), ...extra }));
+    return r.link ? [new D.ExternalHyperlink({ link: r.link, children: kids })] : kids;
+  }).flat();
+  // `at`: { depth, first } inside a list; `first` holds the bullet, number or box and is used up by the first paragraph.
+  const para = (children, options, at) => {
+    const first = at?.first; if (at) at.first = null;
+    const indent = at && !first?.numbering ? { indent: { left: 360 * at.depth, ...(first ? { hanging: 360 } : {}) } } : {};
+    return new D.Paragraph({ children: [...(first?.children || []), ...children], ...options, ...indent, ...(first?.numbering ? { numbering: first.numbering } : {}) });
+  };
+  const table = (t) => {
+    const weight = t.header.map((h, n) => {
+      const texts = [h, ...t.rows.map((r) => r[n])].map((c) => pdfText(c.text));
+      return Math.max(6, ...texts.flatMap((s) => s.split(/\s+/)).map((w) => w.length * 1.2), Math.min(45, Math.max(...texts.map((s) => s.length))));
+    });
+    const sum = weight.reduce((a, b) => a + b, 0), widths = weight.map((w) => Math.floor(textWidth * w / sum));
+    const size = t.header.length > 6 ? 16 : 19, line = { style: 'single', size: 4, color: 'C3C9D1' };
+    const row = (cells, head) => new D.TableRow({ tableHeader: head, cantSplit: true, children: cells.map((c, n) => new D.TableCell({
+      width: { size: widths[n], type: 'dxa' }, ...(head ? { shading: { type: 'clear', color: 'auto', fill: 'E9EDF2' } } : {}),
+      children: [new D.Paragraph({ alignment: t.align[n] || 'left', spacing: { after: 0 }, children: runs(c.tokens, { size, ...(head ? { bold: true } : {}) }) })] })) });
+    return [new D.Table({ width: { size: widths.reduce((a, b) => a + b, 0), type: 'dxa' }, columnWidths: widths, margins: { top: 50, bottom: 50, left: 90, right: 90 },
+      borders: { top: line, bottom: line, left: line, right: line, insideHorizontal: line, insideVertical: line }, rows: [row(t.header, true), ...t.rows.map((r) => row(r, false))] }),
+      new D.Paragraph({ spacing: { after: 60 }, children: [] })];   // otherwise two tables in a row grow together
+  };
+  const blocks = (tokens = [], at = null, extra = {}) => tokens.flatMap((t) => {
+    const tight = at ? { spacing: { after: 40 } } : {};
+    switch (t.type) {
+      case 'heading': return [para(runs(t.tokens), { heading: 'Heading' + Math.min(t.depth, 3) }, at)];
+      case 'paragraph': return [para(runs(t.tokens, extra), tight, at)];
+      case 'text': return [para(t.tokens ? runs(t.tokens, extra) : [new D.TextRun({ text: pdfText(t.text), ...extra })], tight, at)];
+      case 'list': {
+        const depth = (at?.depth || 0) + 1, level = Math.min(depth, 9) - 1;
+        let reference = 'bullets';
+        if (t.ordered) {
+          reference = `numbers-${lists.length}`;
+          lists.push({ reference, levels: levels((l) => ({ format: 'decimal', text: `%${l + 1}.`, start: l === level ? Number(t.start) || 1 : 1 })) });
+        }
+        return t.items.flatMap((i) => {
+          const box = i.task && [new D.CheckBox({ checked: !!i.checked, checkedState: { value: '2612', font: 'MS Gothic' }, uncheckedState: { value: '2610', font: 'MS Gothic' } }), new D.TextRun({ children: [new D.Tab()] })];
+          const here = { depth, first: box ? { children: box } : { numbering: { reference, level } } };
+          const out = blocks(i.tokens, here, extra);
+          return here.first ? [para([], tight, here), ...out] : out;   // an item without text of its own
+        });
+      }
+      case 'table': return table(t);
+      case 'blockquote': return blocks(t.tokens, at || { depth: 1, first: null }, { italics: true, color: '555555' });
+      case 'code': return pdfText(t.text).split('\n').map((text) => para([new D.TextRun({ text, font: 'Consolas', size: 18 })], { spacing: { after: 0 } }, at));
+      case 'hr': return [new D.Paragraph({ border: { bottom: { style: 'single', size: 4, color: 'B8BEC6', space: 1 } }, children: [] })];
+      default: return [];
+    }
+  });
+  const children = [new D.Paragraph({ heading: 'Title', children: [new D.TextRun(title)] }),
+    new D.Paragraph({ spacing: { after: 280 }, children: [new D.TextRun({ text: madeDate(p), color: '666666' })] }), ...blocks(tokens)];
+  const head = (size, before, after) => ({ run: { size, bold: true, color: '1D2126', font: 'Calibri' }, paragraph: { spacing: { before, after }, keepNext: true } });
+  const small = { size: 17, color: '666666' };
+  const file = new D.Document({
+    title, creator: 'TweedeDijk',
+    styles: { default: { document: { run: { font: 'Calibri', size: 22, language: { value: 'nl-NL' } }, paragraph: { spacing: { after: 140, line: 269 } } },
+      title: head(42, 0, 60), heading1: head(32, 280, 100), heading2: head(27, 240, 80), heading3: head(23, 200, 60) } },
+    numbering: { config: [{ reference: 'bullets', levels: levels((l) => ({ format: 'bullet', text: l % 2 ? '–' : '•' })) }, ...lists] },
+    sections: [{ children,
+      properties: { page: { size: { width: 11906, height: 16838, orientation: wide ? 'landscape' : 'portrait' }, margin: { top: MARGIN, bottom: MARGIN, left: MARGIN, right: MARGIN } } },
+      footers: { default: new D.Footer({ children: [new D.Paragraph({ tabStops: [{ type: 'right', position: textWidth }], children: [
+        new D.TextRun({ text: title, ...small }), new D.TextRun({ children: [new D.Tab(), 'Pagina ', D.PageNumber.CURRENT, ' van ', D.PageNumber.TOTAL_PAGES], ...small })] })] }) } }],
+  });
+  return D.Packer.toBlob(file);
+}
+function downloadBlob(blob, name) {
+  const url = URL.createObjectURL(blob);
+  el('a', { href: url, download: name }).click();
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+}
 function pdfCard(p) {
   const stored = manifest.docs.find((d) => d.madeFrom === p.id);
   const act = (label, fn) => el('button', { class: 'ghost small', onclick: async (e) => {
     const b = e.currentTarget; b.disabled = true;
-    try { await fn(await madePdf(p)); } catch (err) { console.error(err); toast('PDF maken mislukt: ' + err.message, true); }
+    try { await fn(); } catch (err) { console.error(err); toast('Document maken mislukt: ' + err.message, true); }
     b.disabled = false;
   } }, label);
-  return el('div', { class: 'fact' }, el('div', { class: 'field-label' }, 'PDF'), el('div', {}, `📄 ${p.title}`),
-    el('div', { class: 'attach-row' }, act('Bekijken', (d) => openDoc(d)),
-      act('Downloaden', (d) => {
-        const url = URL.createObjectURL(new Blob([fileCache.get(d.id)], { type: d.mime }));
-        el('a', { href: url, download: d.name }).click();
-        setTimeout(() => URL.revokeObjectURL(url), 60000);
-      }),
+  return el('div', { class: 'fact' }, el('div', { class: 'field-label' }, 'Document'), el('div', {}, `📄 ${p.title}`),
+    el('div', { class: 'attach-row' }, act('Bekijken', async () => openDoc(await madePdf(p))),
+      act('Downloaden als PDF', async () => { const d = await madePdf(p); downloadBlob(new Blob([fileCache.get(d.id)], { type: d.mime }), d.name); }),
+      act('Downloaden als Word', async () => downloadBlob(await madeWord(p), madeName(p, 'docx'))),
       stored ? el('small', { class: 'muted' }, `✓ Opgeslagen in ${folderLabel(docFolder(stored))}`)
         : el('button', { class: 'small', 'data-write': true, onclick: () => savePdfDialog(p) }, 'Opslaan bij Documenten')));
 }
@@ -2132,7 +2222,7 @@ const CHAT_SYSTEM = [
     'Verwijs naar een chat met precies zo\'n link: [Titel van de chat](#chat:1a2b3c4d).',
   'Je kunt taken op de to-do-lijst zetten, wijzigen en afvinken, maar alleen als de gebruiker daarom vraagt; opper een taak anders alleen in je antwoord. ' +
     'Zeg pas dat het gelukt is als het hulpmiddel dat meldt, en noem geen taak-id\'s in je antwoord. Taken verwijderen kan alleen de gebruiker zelf, op het tabblad To-do.',
-  'Vraagt de gebruiker om een PDF, maak die dan met maak_pdf. Neem alleen feiten op die je hebt nagezocht of die de gebruiker geeft, en meld in je antwoord wat nog ontbreekt of gecontroleerd moet worden.',
+  'Vraagt de gebruiker om een PDF of Word-document, maak het dan met maak_pdf: het kaartje onder je antwoord biedt beide. Neem alleen feiten op die je hebt nagezocht of die de gebruiker geeft, en meld in je antwoord wat nog ontbreekt of gecontroleerd moet worden.',
   'Verder kun je niets wijzigen op de website en je kunt de Google Agenda op het tabblad Planning niet zien.',
 ].join('\n');
 
@@ -2231,7 +2321,7 @@ async function answerChat(id) {
       }, { signal });
       stream.on('text', (delta) => { part += delta; run.text = before + part; run.status = ''; drawRun(id); });
       stream.on('streamEvent', (e) => {   // writing a PDF takes a while and shows no text
-        if (e.type === 'content_block_start' && e.content_block.name === 'maak_pdf') { run.status = 'Schrijft de PDF…'; drawRun(id); }
+        if (e.type === 'content_block_start' && e.content_block.name === 'maak_pdf') { run.status = 'Schrijft het document…'; drawRun(id); }
       });
       const msg = await stream.finalMessage();
       if (msg.stop_reason === 'refusal') throw new Error('Claude heeft deze vraag geweigerd.');
